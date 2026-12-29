@@ -144,10 +144,11 @@ CREATE DATABASE roadsync OWNER roadsync_user;
 
 ---
 
-## E. Environment Variables & Upcoming Django Skeleton Requirements
+## E. Environment Variables & Configuration Behavior
 
-- Copying `.env.example` to `.env` does **not** load environment variables automatically in Phase 2, and no third-party loader (such as `python-dotenv`) is installed.
-- Generate a local `DJANGO_SECRET_KEY` and replace the invalid placeholder (`INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY`) before running Django:
+- Copy `.env.example` to `.env` for local development and replace the invalid `DJANGO_SECRET_KEY` placeholder (`INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY`) before running Django.
+- `config/settings.py` automatically loads `.env` using a standard-library UTF-8 (with optional BOM) loader without overriding already-exported shell variables.
+- Generate a local `DJANGO_SECRET_KEY`:
   - **macOS:**
     ```bash
     .venv/bin/python -c "import secrets; print(secrets.token_urlsafe(50))"
@@ -183,10 +184,10 @@ CREATE DATABASE roadsync OWNER roadsync_user;
     # Replace 5432 if your PostgreSQL 16 server uses a different port.
     $env:POSTGRES_PORT = "5432"
     ```
-- **Requirements for the upcoming Django skeleton (not yet implemented in Phase 2):**
-  - Django settings must default `DEBUG` to `False`.
-  - Django settings must reject placeholder `SECRET_KEY` values (such as `INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY` or `replace-with-local-secret-key`).
-  - Django settings must consume the `POSTGRES_*` variables consistently for the PostgreSQL backend.
+- **Enforced in `config/settings.py`:**
+  - `DEBUG` defaults to `False`.
+  - Empty or placeholder `SECRET_KEY` values (such as `INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY` or `replace-with-local-secret-key`) are rejected with `ImproperlyConfigured`.
+  - `POSTGRES_*` variables are consumed consistently for the PostgreSQL backend (defaulting `POSTGRES_PORT` to `5432` when unset).
 
 ---
 
@@ -205,3 +206,32 @@ CREATE DATABASE roadsync OWNER roadsync_user;
 - **Never commit `.env`**, `media/` uploads, or real credentials, passwords, or secret keys.
 - `.env.example` must contain **safe placeholder values only**.
 - Keep Python and dependencies updated only through reviewed, team-coordinated changes—do not run unapproved package upgrades.
+
+---
+
+## H. Django Project Skeleton (Phase 3 — PR A)
+
+### 1. Project Layout
+- `config/` — Django project package (`settings.py`, `urls.py`, `wsgi.py`, `asgi.py`) and root `manage.py`.
+- Nine root-level Django apps (no `apps/` parent directory): `audit`, `accounts`, `roads`, `works`, `coordination`, `notifications`, `complaints_public`, `protection`, `reports`.
+- `django.contrib.admin` is excluded; `core/` remains framework-independent pure Python.
+
+### 2. Environment Loading & System Checks
+- `config/settings.py` includes a standard-library `.env` loader that reads `.env` (if present) without overriding already-exported shell variables.
+- Export a valid non-placeholder `DJANGO_SECRET_KEY` (or set it in `.env`) before running Django commands; `settings.py` rejects empty or placeholder keys and defaults `DEBUG` to `False`.
+- Run Django system checks and start the development server using the explicit `.venv` interpreter:
+  - **macOS:**
+    ```bash
+    .venv/bin/python manage.py check
+    .venv/bin/python manage.py runserver
+    ```
+  - **Windows (PowerShell):**
+    ```powershell
+    .venv\Scripts\python.exe manage.py check
+    .venv\Scripts\python.exe manage.py runserver
+    ```
+
+### 3. Deferred to PR B & Cross-App Notification Rule
+- `AUTH_USER_MODEL` (`accounts.User`), `Department`, and initial database migrations are intentionally deferred to **PR B**.
+- **Migration warning:** Django's `runserver` may display a notice suggesting unapplied migrations. **Do not run `migrate` during PR A.** The first migration must happen only after PR B implements `accounts.User` and sets `AUTH_USER_MODEL`—running migrations prematurely may create default `auth.User` tables and complicate the custom user model transition.
+- **Notification dependency rule:** `works` and `coordination` must avoid circular imports when calling `notifications.notify`—use lazy imports inside service functions or dependency injection.
