@@ -125,7 +125,13 @@ Test-NetConnection -ComputerName 127.0.0.1 -Port $PostgresPort
 
 The SQL below is for a **fresh** local PostgreSQL 16 database setup: create a dedicated non-superuser role with `CREATEDB` permission (required so Django's test runner can create temporary test databases) and a database owned by that role.
 
-Connect to PostgreSQL 16 as a superuser (for example, `psql -h 127.0.0.1 -p <POSTGRES_PORT> -U postgres -d postgres`) and run:
+Connect to PostgreSQL 16 as a superuser (do not assume every installation has identical roles):
+- **macOS (Homebrew):** Homebrew creates the initial superuser using your macOS username (e.g., `$USER`), not `postgres`:
+  `/opt/homebrew/opt/postgresql@16/bin/psql -h 127.0.0.1 -p 5434 -d postgres`
+- **Windows:** Use `-U postgres` if that role exists:
+  `& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -h 127.0.0.1 -p 5432 -U postgres -d postgres`
+
+Then run:
 
 ```sql
 CREATE ROLE roadsync_user WITH LOGIN PASSWORD 'replace-with-local-password' CREATEDB;
@@ -141,10 +147,19 @@ CREATE DATABASE roadsync OWNER roadsync_user;
 ## E. Environment Variables & Upcoming Django Skeleton Requirements
 
 - Copying `.env.example` to `.env` does **not** load environment variables automatically in Phase 2, and no third-party loader (such as `python-dotenv`) is installed.
+- Generate a local `DJANGO_SECRET_KEY` and replace the invalid placeholder (`INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY`) before running Django:
+  - **macOS:**
+    ```bash
+    .venv/bin/python -c "import secrets; print(secrets.token_urlsafe(50))"
+    ```
+  - **Windows:**
+    ```powershell
+    .venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(50))"
+    ```
 - Export the required variables in your shell before running commands:
   - **macOS (`zsh`/`bash`):**
     ```bash
-    export DJANGO_SECRET_KEY="replace-with-local-secret-key"
+    export DJANGO_SECRET_KEY="INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY"
     export DJANGO_DEBUG="True"
     export DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1"
     export DJANGO_TIME_ZONE="Asia/Kolkata"
@@ -157,7 +172,7 @@ CREATE DATABASE roadsync OWNER roadsync_user;
     ```
   - **Windows (PowerShell):**
     ```powershell
-    $env:DJANGO_SECRET_KEY = "replace-with-local-secret-key"
+    $env:DJANGO_SECRET_KEY = "INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY"
     $env:DJANGO_DEBUG = "True"
     $env:DJANGO_ALLOWED_HOSTS = "localhost,127.0.0.1"
     $env:DJANGO_TIME_ZONE = "Asia/Kolkata"
@@ -165,11 +180,12 @@ CREATE DATABASE roadsync OWNER roadsync_user;
     $env:POSTGRES_USER = "roadsync_user"
     $env:POSTGRES_PASSWORD = "replace-with-local-password"
     $env:POSTGRES_HOST = "127.0.0.1"
-    $env:POSTGRES_PORT = "<POSTGRES_PORT>"
+    # Replace 5432 if your PostgreSQL 16 server uses a different port.
+    $env:POSTGRES_PORT = "5432"
     ```
 - **Requirements for the upcoming Django skeleton (not yet implemented in Phase 2):**
   - Django settings must default `DEBUG` to `False`.
-  - Django settings must reject placeholder `SECRET_KEY` values (such as `replace-with-local-secret-key`).
+  - Django settings must reject placeholder `SECRET_KEY` values (such as `INVALID-CHANGE-ME-GENERATE-LOCAL-SECRET-KEY` or `replace-with-local-secret-key`).
   - Django settings must consume the `POSTGRES_*` variables consistently for the PostgreSQL backend.
 
 ---

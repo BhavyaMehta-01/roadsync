@@ -11,7 +11,7 @@ __pycache__/
 /build/
 develop-eggs/
 /dist/
-downloads/
+/downloads/
 eggs/
 .eggs/
 /lib/
@@ -50,7 +50,7 @@ coverage.xml
 *.lcov
 .hypothesis/
 .pytest_cache/
-cover/
+/cover/
 
 # Translations
 *.mo
@@ -62,9 +62,10 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 /media/
+/staticfiles/
 
 # Flask stuff:
-instance/
+/instance/
 .webassets-cache
 
 # Scrapy stuff:
@@ -75,7 +76,7 @@ docs/_build/
 
 # PyBuilder
 .pybuilder/
-target/
+/target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
@@ -154,9 +155,9 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
+/env/
 venv/
-ENV/
+/ENV/
 env.bak/
 venv.bak/
 
