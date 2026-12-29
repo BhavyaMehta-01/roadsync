@@ -1,0 +1,4 @@
+Django==6.1.4
+psycopg[binary]==3.3.11
+numpy==2.6.0
+matplotlib==3.11.2
