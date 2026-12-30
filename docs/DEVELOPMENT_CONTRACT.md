@@ -2,7 +2,7 @@
 
 This contract defines the authoritative Phase 3 development boundaries, conventions, and team ownership for RoadSync.
 
-**Higher-level authority:** [RoadSync Frozen Technology Baseline v1.0](RoadSync_Baseline_v1.0_FROZEN.md) governs the frozen technology stack, API response/error envelope, `today` parameter convention, `Asia/Kolkata` timezone, migration order, `on_delete=PROTECT`, NULL-safe `CHECK` constraints, and reversible trigger `RunSQL` requirements. Do not contradict or duplicate it here. *(Note: Python `3.14.11` and `accounts.Department` are explicit, documented additions/deviations recorded in [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [README.md](README.md).)*
+**Higher-level authority:** [RoadSync Frozen Technology Baseline v1.0](RoadSync_Baseline_v1.0_FROZEN.md) governs the frozen technology stack, API response/error envelope, migration order, `on_delete=PROTECT`, NULL-safe `CHECK` constraints, and reversible trigger `RunSQL` requirements. The `today` parameter convention and `Asia/Kolkata` timezone are governed by the approved Technology and Architecture Baseline (doc 03). Do not contradict or duplicate them here. *(Note: Python `3.14.11` and `accounts.Department` are explicit, documented additions/deviations recorded in [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [README.md](README.md).)*
 
 ---
 
@@ -30,7 +30,7 @@ RoadSync uses a single Django project package (`config/`) and **nine root-level 
 
 - **Approved dependency direction:**
   `accounts <- roads <- works <- coordination <- notifications and complaints_public`
-  Dependencies flow strictly downward (leftward in the chain above). `audit` is the lowest layer and must not import any app package.
+  Dependencies flow strictly downward (leftward in the chain above). `audit` is the lowest layer: its non-test code imports no app package (test-only imports from `accounts.tests.factories` in `audit/tests.py` are allowed).
 - **Pending placement/dependency rules:** Placement and dependency rules for `protection` and `reports` are not yet defined and remain pending confirmation.
 - **`core/` rules:** All business logic in `core/` (`lifecycle.py`, `sequencing.py`, `clashes.py`, `planner.py`, `protection.py`, and deferred Tier 2 `emergency_priority.py`) must remain pure Python.
 - **Forbidden imports in `core/`:** `django`, `psycopg`, `config`, and all nine Django apps. Enforced automatically by `tests/core/test_no_django.py` (`node.level == 0`, so relative imports within `core/` remain allowed).
@@ -124,12 +124,13 @@ To prevent merge conflicts and lock-file drift, the following shared files are m
 | **Hetvi** | Resurfacing protection (`core/protection.py`, `protection`), `complaints_public`, `reports`, `notifications`, and seed loader/demo data (seed-loader writes must use a `system:<name>` audit actor). |
 
 ### Cross-Owner Interface: `resurfacing.on_work_completed`
-- Hetvi's `resurfacing.on_work_completed` updates `roads_roadsection.last_resurfaced_date`, which belongs to Bhavya's `roads` table.
-- Hetvi must call the agreed cross-owner service/helper interface rather than editing Bhavya's `roads` models or `roads` migrations.
+- Hetvi's `resurfacing.on_work_completed` writes `roads_roadsection.last_resurfaced_date` inside the completion transaction.
+- Ownership of the `roads` models and `roads` migrations remains with Bhavya; Hetvi must not edit Bhavya's `roads` models or migrations.
 
 ### Interfaces Pending Confirmation in Upcoming PRs
 The following interfaces are not yet implemented in code and must be confirmed before cross-module integration:
-- Exact module location and signature of `lock_sections` and `bump_section_version`.
+- Exact module location and signature of `lock_sections` and `bump_section_version` (owned by Hetav; must be importable by `works` without an upward dependency, must also serve `config.apply_change`, while preserving Bhavya's ownership of the `roads` model and migrations).
+- Exact `last_resurfaced_date` write path for `resurfacing.on_work_completed`.
 - Exact placement and dependency rules for `protection` and `reports`.
 - Exact signature and payload contract of `notifications.notify(...)`.
 - Exact `audit_log` table schema, migration (`audit.0001` / `accounts.0002_audit_triggers`), and PostgreSQL trigger SQL.
