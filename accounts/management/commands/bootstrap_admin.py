@@ -4,6 +4,7 @@ import os
 
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
+from django.db import OperationalError
 
 from accounts.models import User
 from accounts.services import BootstrapAdminError, bootstrap_admin_user
@@ -44,6 +45,10 @@ class Command(BaseCommand):
 
         try:
             admin, created = bootstrap_admin_user(username=username, password=password)
+        except OperationalError as exc:
+            raise CommandError(
+                f"Could not acquire database lock for bootstrap_admin: {exc}"
+            ) from exc
         except (BootstrapAdminError, ValidationError) as exc:
             raise CommandError(str(exc)) from exc
 
