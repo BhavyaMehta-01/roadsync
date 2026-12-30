@@ -9,6 +9,7 @@ Project documentation and architecture references for RoadSync.
 - Technology stack and local setup guide
 - Entity-Relationship (ER) diagram (Member 1)
 - Team ownership and contribution guide
+- [Phase 3 Development Contract](DEVELOPMENT_CONTRACT.md)
 - [Audit Architecture & Actor Convention](AUDIT_ARCHITECTURE.md)
 
 ## Architectural Decisions (Additions to Frozen Baseline)

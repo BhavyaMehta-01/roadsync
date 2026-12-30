@@ -1,0 +1,112 @@
+# RoadSync — Phase 3 Development Contract
+
+This contract defines the authoritative architecture, boundaries, conventions, and team ownership for RoadSync Phase 3 feature development.
+
+---
+
+## 1. Nine-App Architecture & Module Responsibilities
+
+RoadSync uses a single Django project package (`config/`) and **nine root-level Django apps** (no `apps/` parent directory; `django.contrib.admin` is excluded):
+
+| App | Responsibility |
+|---|---|
+| `accounts` | Custom `User` (`AUTH_USER_MODEL = "accounts.User"`), `Department`, `RoadSyncAuthBackend`, role/department permissions, and admin bootstrap/recovery commands. |
+| `audit` | Audit actor context (`app.actor`), shared `AuditTestCaseMixin`, and upcoming `audit_log` / PostgreSQL trigger infrastructure. |
+| `roads` | Road and road-section domain data and locking/versioning. |
+| `works` | Work requests, lifecycle state transitions, extensions, and `Work.department` → `accounts.Department` references. |
+| `coordination` | Clash detection orchestration, sequential scheduling, planner, and approval workflows. |
+| `notifications` | Service-level notification delivery (`notifications.notify`), called within service transactions (no Django signals or event buses). |
+| `complaints_public` | Public road-work information and citizen complaint submissions. |
+| `protection` | Resurfacing protection rules and enforcement. |
+| `reports` | Reporting and visualizations (NumPy / Matplotlib). |
+
+---
+
+## 2. Import Boundaries & Framework-Independent `core/`
+
+- **`core/` rules:** All business logic in `core/` (`lifecycle.py`, `sequencing.py`, `clashes.py`, `planner.py`, `protection.py`, and deferred Tier 2 `emergency_priority.py`) must remain pure Python.
+- **Forbidden imports in `core/`:** `django`, `psycopg`, `config`, and all nine Django apps. Enforced automatically by `tests/core/test_no_django.py` (`node.level == 0`, so relative imports within `core/` remain allowed).
+- **Cross-app notification rule:** `works` and `coordination` must avoid circular imports when calling `notifications.notify`—use lazy imports inside service functions or dependency injection.
+
+---
+
+## 3. Custom User Model, Roles & Permission Conventions
+
+- **`AUTH_USER_MODEL`:** `"accounts.User"` (extending `AbstractUser`, username-based auth, `Lower("username")` unique constraint, optional non-unique email, `is_staff=False` and `is_superuser=False` on all RoadSync accounts).
+- **Roles (`User.Role`):** `ADMIN`, `DEPARTMENT`, `CITIZEN` (default `CITIZEN`, NOT NULL). Role is the sole source of RoadSync authority—do not use Django Groups, `is_staff`, or `is_superuser` for authorization.
+- **User–Department constraint (`ck_user_role_department`):** `DEPARTMENT` requires a non-NULL `department` (`on_delete=PROTECT`); `ADMIN` and `CITIZEN` require `department IS NULL`.
+- **Account creation:** `User.objects.create_user()` accepts only `CITIZEN` and `DEPARTMENT`. `ADMIN` accounts are created only via `User.objects.create_admin()`, `bootstrap_admin`, or `recover_admin` (`create_superuser()` raises `NotImplementedError`).
+- **Authentication:** `RoadSyncAuthBackend` rejects login and invalidates existing sessions on the next request when a `DEPARTMENT` user's `Department.is_active` is `False`.
+- **Shared permissions API (`accounts/permissions.py`):** Feature modules must use:
+  - `is_admin(user) -> bool`
+  - `is_department_user(user) -> bool`
+  - `is_citizen(user) -> bool`
+  - `belongs_to_department(user, department_or_id) -> bool`
+  - `can_access_department_data(user, department_id) -> bool`
+
+---
+
+## 4. Audit Actor API & Audited-Write Conventions
+
+- **PostgreSQL GUC:** `app.actor` (bound transaction-locally via `set_config('app.actor', actor, true)`).
+- **Public API (`audit`):**
+  - Builders: `audit.Actor.user(user_or_id)` (`user:<id>`), `audit.Actor.system(name)` (`system:<name>`), `audit.Actor.anonymous()` (`public:anonymous`).
+  - Context / setters: `audit.audited(actor)` (opens `transaction.atomic()` before setting `app.actor` and restores previous `ContextVar`/outer actor on exit without routinely resetting `app.actor` to `""`) and `audit.set_actor(actor)` (inside an existing `transaction.atomic()`).
+- **Fail-closed requirement:** All audited writes must bind a valid actor; missing or invalid actors fail closed.
+- **Planned trigger coverage:** `accounts_department` (creation, updates/renaming, deactivation/reactivation) and domain tables; `accounts_user.password` and `accounts_user.last_login` remain excluded.
+
+---
+
+## 5. Migration Ownership, Dependencies & Foreign-Key Conventions
+
+- Each app owns its own `<app>/migrations/` package and must not modify another app's existing migrations (including `accounts.0001_initial`).
+- User foreign keys must reference `settings.AUTH_USER_MODEL` (`from django.conf import settings`).
+- `works.Work.department` will reference `accounts.Department` (explicit addition to the frozen baseline).
+- Cross-app migrations must declare explicit `dependencies` on the target app migrations they reference.
+
+---
+
+## 6. Shared Files Reserved for Bhavya
+
+To prevent merge conflicts and lock-file drift, the following shared files are maintained by **Bhavya** (coordinate before requesting changes):
+- `config/settings.py`, `config/urls.py`, `config/wsgi.py`, `config/asgi.py`, `manage.py`
+- `requirements.txt`, `requirements.lock.txt` (do not independently regenerate `requirements.lock.txt`)
+- `.env.example`, `.gitignore`, `.github/pull_request_template.md`
+- Root `templates/` and `static/` shared base layouts/helpers
+- `accounts/` foundation and `audit/` infrastructure
+
+---
+
+## 7. Testing Conventions
+
+- **Core unit tests (pure Python, no Django/DB):**
+  `.venv/bin/python -m unittest discover -v -s tests/core -t .`
+- **Django / PostgreSQL 16 tests:**
+  `.venv/bin/python manage.py test` (or `.venv\Scripts\python.exe manage.py test` on Windows).
+- **`AuditTestCaseMixin` (`audit/testing.py`) limitation:** Currently supports **`TestCase` only** (not `TransactionTestCase`). Because `setUp()` enters `audited(self.default_audit_actor)` and holds that `transaction.atomic()` open until `addCleanup()`, it is incompatible with `TransactionTestCase` tests that test real transaction commits or multi-thread concurrency. Use `TestCase` with `AuditTestCaseMixin` for standard audited tests, and `TransactionTestCase` without `AuditTestCaseMixin` (wrapping individual operations in `audit.audited()` as needed) for concurrency/commit tests.
+- Expected failing DB constraint checks inside `TestCase` must each be wrapped in their own `with transaction.atomic():` block so an `IntegrityError` does not poison the outer test transaction.
+
+---
+
+## 8. Git Branches, Synchronization & Focused PR Workflow
+
+- **Permanent branches:** `main` (protected, PR-only), `dev/bhavya`, `dev/hetav`, `dev/hetvi`.
+- **Syncing:** Fetch `origin` and merge `origin/main` into your `dev/<name>` branch (`git merge origin/main`)—never rebase shared branches or force-push.
+- **PRs:** Open small, focused PRs from `dev/<name>` targeting `main` using `.github/pull_request_template.md`.
+- **Hygiene:** Never commit `.env`, `.venv/`, `media/`, `staticfiles/`, or real credentials. Run `git diff --check` before committing.
+
+---
+
+## 9. Team Module Ownership
+
+| Member | Owned Modules & Responsibilities |
+|---|---|
+| **Bhavya** | `accounts`, `roads`, `works` (work requests), `audit` infrastructure, shared `config/`/`templates/`/`static/`, lock file, and integration. |
+| **Hetav** | Clash detection (`core/clashes.py`), planner (`core/planner.py`), `coordination`, and approval workflows. |
+| **Hetvi** | Resurfacing protection (`core/protection.py`, `protection`), `complaints_public`, `reports`, and `notifications`. |
+
+### Interfaces Pending Confirmation in Upcoming PRs
+The following interfaces are not yet implemented in code and must be confirmed before cross-module integration:
+- Exact signature and payload contract of `notifications.notify(...)`.
+- Exact `audit_log` table schema, migration (`audit.0001` / `accounts.0002_audit_triggers`), and PostgreSQL trigger SQL.
+- Exact model field names and service signatures in `roads`, `works`, `coordination`, `protection`, `complaints_public`, and `reports`.
