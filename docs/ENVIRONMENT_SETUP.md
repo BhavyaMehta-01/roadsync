@@ -231,7 +231,26 @@ CREATE DATABASE roadsync OWNER roadsync_user;
     .venv\Scripts\python.exe manage.py runserver
     ```
 
-### 3. Deferred to PR B & Cross-App Notification Rule
-- `AUTH_USER_MODEL` (`accounts.User`), `Department`, and initial database migrations are intentionally deferred to **PR B**.
-- **Migration warning:** Django's `runserver` may display a notice suggesting unapplied migrations. **Do not run `migrate` during PR A.** The first migration must happen only after PR B implements `accounts.User` and sets `AUTH_USER_MODEL`—running migrations prematurely may create default `auth.User` tables and complicate the custom user model transition.
+### 3. Custom User Model, Migrations & Cross-App Notification Rule
+- The custom user model (`AUTH_USER_MODEL = "accounts.User"`), `Department` model, and initial `accounts` migration (`accounts.0001_initial`) are implemented in **Phase 3B** (the old PR A restriction against running `migrate` no longer applies).
+- Refer to **Section I** below for migration inspection, migration execution, and initial administrator setup instructions.
 - **Notification dependency rule:** `works` and `coordination` must avoid circular imports when calling `notifications.notify`—use lazy imports inside service functions or dependency injection.
+
+---
+
+## I. Custom User Model, Migrations & Initial Admin (Phase 3B)
+
+- **Custom user model:** `AUTH_USER_MODEL = "accounts.User"` (`accounts.0001_initial`).
+- **Check migration history before migrating:**
+  - macOS: `.venv/bin/python manage.py showmigrations`
+  - Windows: `.venv\Scripts\python.exe manage.py showmigrations`
+  - *(Note: If built-in Django migrations were previously applied on a database, they may leave unused `auth_user` tables, which does not automatically require a database reset because `django.contrib.admin` is not installed. Do not run destructive database resets.)*
+- **Apply migrations:**
+  - macOS: `.venv/bin/python manage.py migrate`
+  - Windows: `.venv\Scripts\python.exe manage.py migrate`
+- **Create the initial administrator (`bootstrap_admin`):**
+  - macOS: `.venv/bin/python manage.py bootstrap_admin --username <admin_username>`
+  - Windows: `.venv\Scripts\python.exe manage.py bootstrap_admin --username <admin_username>`
+  - Username may also be set via `ROADSYNC_BOOTSTRAP_ADMIN_USERNAME`.
+  - Password is entered via the interactive double prompt or `ROADSYNC_BOOTSTRAP_ADMIN_PASSWORD`. **Never** pass the password as a command-line argument.
+  - Remove `ROADSYNC_BOOTSTRAP_ADMIN_PASSWORD` from your shell/environment immediately after the initial administrator is created.
