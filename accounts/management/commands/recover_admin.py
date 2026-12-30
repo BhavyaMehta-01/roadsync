@@ -4,6 +4,7 @@ import os
 
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
+from django.db import OperationalError
 
 from accounts.models import User
 from accounts.services import RecoverAdminError, recover_admin_user
@@ -45,6 +46,10 @@ class Command(BaseCommand):
 
         try:
             admin = recover_admin_user(username=username, password=password)
+        except OperationalError as exc:
+            raise CommandError(
+                f"Could not acquire database lock for recover_admin: {exc}"
+            ) from exc
         except (RecoverAdminError, ValidationError) as exc:
             raise CommandError(str(exc)) from exc
 

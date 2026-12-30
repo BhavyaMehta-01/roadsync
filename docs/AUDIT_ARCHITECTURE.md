@@ -1,36 +1,47 @@
 # RoadSync — Audit Architecture & Actor Convention
 
-This document records the audit-actor convention, shared test infrastructure, and planned PostgreSQL trigger coverage for RoadSync. *(Audit triggers themselves are deferred to the dedicated audit migration.)*
+This document records the audit-actor contract, transaction lifecycle, shared advisory locking, and planned PostgreSQL trigger coverage for RoadSync. *(Audit triggers themselves are deferred to the dedicated audit migration.)*
 
 ---
 
-## 1. Audit Actor Convention (`audit.context`)
+## 1. Audit Actor Contract (`audit`)
 
-All audited database writes must bind a non-empty actor string via `audit.context.audit_actor(actor)`:
+### Public API & PostgreSQL GUC
+- **PostgreSQL GUC:** `app.actor`
+- **Actor builders:**
+  - `audit.Actor.user(user_or_id)` → `user:<integer>` (positive integer ID)
+  - `audit.Actor.system(name)` → `system:<non-empty-name>` (matching `[A-Za-z0-9._-]+`)
+  - `audit.Actor.anonymous()` → `public:anonymous`
+- **Public functions:**
+  - `audit.audited(actor)` — context manager that validates `actor`, opens `transaction.atomic()`, binds `app.actor` transaction-locally (`set_config('app.actor', actor, true)`), and binds the Python `ContextVar`.
+  - `audit.set_actor(actor)` — validates `actor` and binds `app.actor` inside an already-open `transaction.atomic()`.
 
-- **Authenticated user actions:** `user:<user_id>` (via `user_actor(user)`)
-- **Initial admin bootstrap:** `system:bootstrap_admin` (`ACTOR_BOOTSTRAP_ADMIN`)
-- **Admin recovery:** `system:recover_admin` (`ACTOR_RECOVER_ADMIN`)
-- **Anonymous public actions:** `public:anonymous` (`ACTOR_PUBLIC_ANONYMOUS`)
-- **Automated system operations:** `system:<operation>` (via `system_actor(operation)`)
-
-### PostgreSQL Integration & Fail-Closed Behaviour
-- Inside a Django `transaction.atomic()` block on PostgreSQL, `audit_actor()` sets the transaction-local GUC `roadsync.audit_actor` via `SELECT set_config('roadsync.audit_actor', <actor>, true)`.
-- Planned PostgreSQL audit triggers will read `current_setting('roadsync.audit_actor', true)` and fail closed if the actor is missing or empty.
-- Python service code can enforce the same fail-closed contract with `require_audit_actor()`, which raises `AuditActorMissingError` when no actor is bound.
+### Transaction Lifecycle & Fail-Closed Behaviour
+- `audit.audited()` opens `transaction.atomic()` **before** setting `app.actor`, so calling it outside an existing transaction, inside an outer `transaction.atomic()`, or before a service opens its own `transaction.atomic()` preserves `app.actor` across the transaction.
+- On exit, `finally` restores the previous Python `ContextVar`. If an outer `audited()` context is active and the transaction is healthy, `app.actor` is restored to the outer actor; when the outermost `audited()` exits, `app.actor` is **not** routinely reset to an empty string (`SET LOCAL` expires naturally when the transaction ends).
+- Invalid or missing actors fail closed (`ValueError` / `AuditActorMissingError`). Planned PostgreSQL triggers will read `current_setting('app.actor', true)` and fail closed when missing.
 
 ---
 
 ## 2. Shared Test Infrastructure (`audit.testing`)
 
-Future app and integration tests should inherit `audit.testing.AuditTestCaseMixin`:
-- Automatically binds `default_audit_actor` (`"system:test"`) in `setUp()` and resets it via `addCleanup()` so actor context never leaks across tests.
-- Provides `truncate_audit_logs()` using `DELETE` inside `TestCase` savepoint transactions and `TRUNCATE TABLE audit_log RESTART IDENTITY CASCADE` outside atomic blocks.
+`audit.testing.AuditTestCaseMixin` supports both `TestCase` and `TransactionTestCase`:
+- Automatically clears `audit_log` during `setUp()` via `DELETE FROM audit_log` (no `TRUNCATE ... CASCADE`), safely no-oping if `audit_log` does not yet exist.
+- Binds `default_audit_actor` (`system:test`) and guarantees cleanup via `addCleanup()` even when exceptions occur.
 
 ---
 
-## 3. Planned Audit-Trigger Table Coverage
+## 3. Admin Creation & Recovery Concurrency (`accounts.services`)
 
-In addition to `accounts_user` and core domain tables, the future PostgreSQL audit-trigger design explicitly covers **`accounts_department`**:
-- **Covered operations on `accounts_department`:** creation (`INSERT`), updates and renaming (`UPDATE` of `name` / `code`), and deactivation/reactivation (`UPDATE` of `is_active`).
-- **Excluded sensitive/noisy columns on `accounts_user`:** `password` and `last_login` must remain excluded from audit logging.
+- Both `bootstrap_admin_user()` and `recover_admin_user()` acquire a shared PostgreSQL transaction-level advisory lock (`acquire_admin_advisory_lock()`) using a fixed 64-bit bigint key (`ADMIN_ADVISORY_LOCK_KEY = 726384910274819203`) inside `transaction.atomic()`.
+- Unsupported database vendors are explicitly rejected rather than silently skipping locking.
+- Each call sets `SET LOCAL lock_timeout = '5s'` and enforces a 5-second lock acquisition deadline, raising `OperationalError` (caught and surfaced as `CommandError` by the management commands) and rolling back cleanly on timeout.
+- **Isolation assumption:** PostgreSQL's default `READ COMMITTED` isolation level is assumed; acquiring the shared advisory lock before checking existing `ADMIN` rows serializes concurrent `bootstrap_admin` and `recover_admin` calls so each transaction observes committed changes from the preceding holder.
+
+---
+
+## 4. Planned Audit-Trigger Table Coverage
+
+- **`accounts_department`:** Explicitly covered for creation (`INSERT`), updates and renaming (`UPDATE` of `name` / `code`), and deactivation/reactivation (`UPDATE` of `is_active`).
+- **Excluded columns on `accounts_user`:** `password` and `last_login` remain excluded from audit logging.
+- **Future `DELETE` & no-op `UPDATE` handling:** Planned triggers will record `DELETE` operations with `OLD` row state and skip no-op `UPDATE`s where tracked columns do not change (including updates touching only excluded columns such as `last_login`).
