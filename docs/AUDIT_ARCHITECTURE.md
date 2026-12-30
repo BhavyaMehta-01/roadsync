@@ -25,7 +25,7 @@ This document records the audit-actor contract, transaction lifecycle, shared ad
 
 ## 2. Shared Test Infrastructure (`audit.testing`)
 
-`audit.testing.AuditTestCaseMixin` supports both `TestCase` and `TransactionTestCase`:
+`audit.testing.AuditTestCaseMixin` currently supports **`TestCase` only** (it is not compatible with `TransactionTestCase` because `setUp()` holds an `audited()` `transaction.atomic()` block open until `addCleanup()`, which interferes with `TransactionTestCase` commit/concurrency semantics):
 - Automatically clears `audit_log` during `setUp()` via `DELETE FROM audit_log` (no `TRUNCATE ... CASCADE`), safely no-oping if `audit_log` does not yet exist.
 - Binds `default_audit_actor` (`system:test`) and guarantees cleanup via `addCleanup()` even when exceptions occur.
 
