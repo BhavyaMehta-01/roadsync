@@ -4,6 +4,8 @@ from django.contrib.auth.models import AnonymousUser
 from django.contrib.sessions.backends.db import SessionStore
 from django.test import RequestFactory, TestCase
 
+from audit import Actor, audited
+
 from accounts.permissions import (
     belongs_to_department,
     can_access_department_data,
@@ -52,7 +54,8 @@ class AuthenticationBackendTest(TestCase):
 
         # Deactivate department -> next request's get_user returns AnonymousUser & new login fails
         dept.is_active = False
-        dept.save(update_fields=["is_active"])
+        with audited(Actor.system("test")):
+            dept.save(update_fields=["is_active"])
 
         req2 = self.factory.get("/")
         req2.session = SessionStore(session_key=session_id)

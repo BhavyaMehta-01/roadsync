@@ -1,12 +1,13 @@
 """Tests for recover_admin, advisory locking, and real PostgreSQL concurrency."""
 import os
 import threading
+import time
 from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import OperationalError, close_old_connections, connection, connections
+from django.db import OperationalError, close_old_connections, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 
 from accounts.models import User
@@ -85,6 +86,17 @@ class RecoverAdminCommandTest(TestCase):
         with patch.object(connection, "vendor", "sqlite"):
             with self.assertRaises(RuntimeError):
                 acquire_admin_advisory_lock()
+
+    def test_advisory_lock_rejects_invalid_timeouts(self) -> None:
+        for bad in (-0.1, float("nan"), float("inf"), float("-inf"), True, "1"):
+            with self.assertRaises(ValueError):
+                acquire_admin_advisory_lock(timeout_seconds=bad)  # type: ignore[arg-type]
+
+    def test_advisory_lock_zero_timeout_succeeds_when_free(self) -> None:
+        start = time.monotonic()
+        with transaction.atomic():
+            acquire_admin_advisory_lock(timeout_seconds=0)
+        self.assertLess(time.monotonic() - start, 0.5)
 
     def test_commands_handle_lock_operational_error_cleanly(self) -> None:
         with patch(
@@ -194,10 +206,20 @@ class AdminPostgresConcurrencyTest(TransactionTestCase):
         holder.start()
         try:
             self.assertTrue(lock_acquired.wait(timeout=5))
+            start = time.monotonic()
             with self.assertRaises(OperationalError):
-                with patch("accounts.services.ADMIN_LOCK_TIMEOUT_SECONDS", 0.2):
+                with patch("accounts.services.ADMIN_LOCK_TIMEOUT_SECONDS", 0.1):
                     bootstrap_admin_user("timed_out_admin", "NewStrong!Password99")
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 1.0)
             self.assertFalse(User.objects.filter(username="timed_out_admin").exists())
+
+            # Zero-timeout single-attempt behavior fails promptly when held
+            zero_start = time.monotonic()
+            with self.assertRaises(OperationalError):
+                with transaction.atomic():
+                    acquire_admin_advisory_lock(timeout_seconds=0)
+            self.assertLess(time.monotonic() - zero_start, 0.5)
         finally:
             release_lock.set()
             holder.join(timeout=5)

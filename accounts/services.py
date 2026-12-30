@@ -1,4 +1,5 @@
 """Service helpers for accounts."""
+import math
 import time
 
 from django.contrib.auth.password_validation import validate_password
@@ -22,7 +23,7 @@ class RecoverAdminError(Exception):
 
 
 def acquire_admin_advisory_lock(
-    *, timeout_seconds: float = ADMIN_LOCK_TIMEOUT_SECONDS
+    *, timeout_seconds: float | None = None
 ) -> None:
     """Acquire the shared PostgreSQL transaction-level advisory lock.
 
@@ -30,6 +31,19 @@ def acquire_admin_advisory_lock(
     with a fixed bigint key inside the current transaction. Rejects unsupported
     database vendors explicitly.
     """
+    effective_timeout = (
+        ADMIN_LOCK_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    )
+    if (
+        isinstance(effective_timeout, bool)
+        or not isinstance(effective_timeout, (int, float))
+        or not math.isfinite(effective_timeout)
+        or effective_timeout < 0
+    ):
+        raise ValueError(
+            "timeout_seconds must be a finite non-negative number."
+        )
+
     if connection.vendor != "postgresql":
         raise RuntimeError(
             f"Unsupported database vendor for admin advisory lock: {connection.vendor}"
@@ -39,7 +53,7 @@ def acquire_admin_advisory_lock(
             "acquire_admin_advisory_lock() must be called inside transaction.atomic()."
         )
 
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + effective_timeout
     with connection.cursor() as cursor:
         cursor.execute(f"SET LOCAL lock_timeout = '{ADMIN_LOCK_TIMEOUT_SQL}'")
         while True:

@@ -4,6 +4,7 @@ from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 
 from accounts.models import Department, User
+from audit.testing import AuditTestCaseMixin
 from accounts.tests.factories import (
     make_admin,
     make_citizen,
@@ -12,7 +13,12 @@ from accounts.tests.factories import (
 )
 
 
-class DepartmentModelTest(TestCase):
+class _AuditActorGuardMixin(AuditTestCaseMixin):
+    def test_audit_mixin_binds_actor(self) -> None:
+        self.assertEqual(self.current_audit_actor(), "system:test")
+
+
+class DepartmentModelTest(_AuditActorGuardMixin, TestCase):
     def test_department_case_insensitive_name_and_code_uniqueness(self) -> None:
         make_department(name="Water Works", code="WATER")
 
@@ -25,7 +31,7 @@ class DepartmentModelTest(TestCase):
                 Department.objects.create(name="Water Dept", code="WATER")
 
 
-class UserModelConstraintTest(TestCase):
+class UserModelConstraintTest(_AuditActorGuardMixin, TestCase):
     def test_valid_roles_and_flags(self) -> None:
         admin = make_admin(username="admin_one")
         dept = make_department(name="Roads", code="RDS")

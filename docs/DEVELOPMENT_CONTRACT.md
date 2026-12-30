@@ -59,13 +59,9 @@ RoadSync uses a single Django project package (`config/`) and **nine root-level 
 
 - **PostgreSQL GUC:** `app.actor` (bound transaction-locally via `set_config('app.actor', actor, true)`).
 - **Public API (`audit`):**
-  - Builders: `audit.Actor.user(user_or_id)` (`user:<id>`), `audit.Actor.system(name)` (`system:<name>`), `audit.Actor.anonymous()` (`public:anonymous`).
-  - Context / setters: `audit.audited(actor)` (opens `transaction.atomic()` before setting `app.actor` and restores the previous `ContextVar`/outer actor on exit) and `audit.set_actor(actor)` (inside an existing `transaction.atomic()`).
-- **Known actor-context limitations (to fix before the audit-trigger migration):**
-  - Do **not** mix `set_actor()` and `audited()` in the same transaction; prefer `audited()`.
-  - `set_actor()` sets the database `app.actor` setting but does **not** bind the Python `ContextVar` actor.
-  - After an `audited()` block exits inside an outer plain `transaction.atomic()`, `app.actor` remains set in PostgreSQL for the remainder of that outer transaction.
-- **Fail-closed status:** Invalid actor strings are rejected by `audited()` and `set_actor()` today; database-level fail-closed enforcement will arrive with the audit triggers. Until then, writes without an actor are not blocked at the database level.
+  - Builders: `audit.Actor.user(user_or_id)` (`user:<id>`, positive signed `bigint`: `1 <= id <= 9223372036854775807`), `audit.Actor.system(name)` (`system:<name>`), `audit.Actor.anonymous()` (`public:anonymous`).
+  - Context / setter: `audit.audited(actor)` (preferred; captures any outer PostgreSQL `app.actor` via `_NOT_CAPTURED` sentinel before opening `transaction.atomic()`, and restores the captured DB value or `""` on exit without `ContextVar` fallback) and `audit.set_actor(actor)` (database-only; requires PostgreSQL `transaction.atomic()`, rejects rollback-marked connections and `ContextVar` mismatches, and does not mutate `ContextVar`).
+- **Fail-closed status & future triggers:** Invalid actor strings and out-of-range `user:<id>` values are rejected by `audited()` and `set_actor()` today. Database-level fail-closed enforcement will arrive with the audit triggers (treating `NULL` and `""` as missing, validating complete format and `bigint` range before casts, and excluding `accounts_user.password` / `last_login` with no-op `UPDATE` skipping before actor enforcement). Until triggers are installed, writes without an actor are not blocked at the database level.
 - **Planned trigger coverage:** `accounts_department` (creation, updates/renaming, deactivation/reactivation) and domain tables; `accounts_user.password` and `accounts_user.last_login` remain excluded.
 
 ---
@@ -101,7 +97,9 @@ To prevent merge conflicts and lock-file drift, the following shared files are m
   - Windows: `.venv\Scripts\python.exe manage.py test`
 - **`AuditTestCaseMixin` (`audit/testing.py`) limitation:** Currently supports **`TestCase` only** (not `TransactionTestCase`) because `setUp()` holds an `audited()` `transaction.atomic()` block open until `addCleanup()`.
   - `TransactionTestCase` tests without `AuditTestCaseMixin` must clear `audit_log` themselves and wrap individual operations in `audit.audited()` as needed.
-  - Note that writes performed in `setUpTestData` occur **before** `AuditTestCaseMixin.setUp()` binds an actor.
+  - Shared test factories in `accounts/tests/factories.py` bind `Actor.system("test_factory")` around their writes (safe in `TestCase`, `TransactionTestCase`, and `setUpTestData`).
+  - Direct non-factory writes performed in `setUpTestData` occur **before** `AuditTestCaseMixin.setUp()` binds an actor and must explicitly use `audit.audited()`.
+  - Custom `setUp()` methods in subclasses using `AuditTestCaseMixin` must call `super().setUp()` first.
 - Expected failing DB constraint checks inside `TestCase` must each be wrapped in their own `with transaction.atomic():` block so an `IntegrityError` does not poison the outer test transaction.
 
 ---
