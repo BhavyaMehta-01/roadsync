@@ -9,6 +9,7 @@ Project documentation and architecture references for RoadSync.
 - Technology stack and local setup guide
 - Entity-Relationship (ER) diagram (Member 1)
 - Team ownership and contribution guide
+- [Audit Architecture & Actor Convention](AUDIT_ARCHITECTURE.md)
 
 ## Architectural Decisions (Additions to Frozen Baseline)
 - **Department model placement:** `Department` is implemented in the `accounts` app (`accounts.Department`), and `works.Work.department` will reference `accounts.Department`. This is an explicit addition to the previously frozen baseline, whose original table list did not include a department table.

@@ -254,3 +254,8 @@ CREATE DATABASE roadsync OWNER roadsync_user;
   - Username may also be set via `ROADSYNC_BOOTSTRAP_ADMIN_USERNAME`.
   - Password is entered via the interactive double prompt or `ROADSYNC_BOOTSTRAP_ADMIN_PASSWORD`. **Never** pass the password as a command-line argument.
   - Remove `ROADSYNC_BOOTSTRAP_ADMIN_PASSWORD` from your shell/environment immediately after the initial administrator is created.
+- **Recover administrator access (`recover_admin`):**
+  - Permitted **only** when no active `ADMIN` user exists (refuses if any active `ADMIN` exists; never modifies or deletes existing inactive `ADMIN` accounts).
+  - macOS: `.venv/bin/python manage.py recover_admin --username <admin_username>`
+  - Windows: `.venv\Scripts\python.exe manage.py recover_admin --username <admin_username>`
+  - Username may also be set via `ROADSYNC_RECOVER_ADMIN_USERNAME`; password uses `ROADSYNC_RECOVER_ADMIN_PASSWORD` or the interactive double prompt (never pass password as a CLI argument, and remove `ROADSYNC_RECOVER_ADMIN_PASSWORD` afterward).
