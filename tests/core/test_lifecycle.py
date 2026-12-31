@@ -272,3 +272,91 @@ class LifecycleDateHelpersTests(unittest.TestCase):
                 **kwargs,
             )
             self.assertIsNone(physical_occupancy(terminal, today=today))
+
+    def test_approved_occupancy_uses_approved_dates_not_requested_dates(self) -> None:
+        wt = WorkTypeInfo(work_type_id=1, code="EXCAVATION", resurfaces=False, excavates=True)
+        today = date(2026, 8, 1)
+
+        def approved(requested: tuple[date, date], window: tuple[date, date], revised_end: date | None = None) -> WorkSnapshot:
+            return WorkSnapshot(
+                work_id=30,
+                section_id=1,
+                department_id=1,
+                work_type=wt,
+                status="APPROVED",
+                closure_level="NONE",
+                requested_start=requested[0],
+                requested_end=requested[1],
+                approved_start=window[0],
+                approved_end=window[1],
+                revised_end=revised_end,
+            )
+
+        # Approved window starts after the requested start (and ends later).
+        later = approved((date(2026, 8, 10), date(2026, 8, 14)), (date(2026, 8, 12), date(2026, 8, 15)))
+        self.assertEqual(
+            physical_occupancy(later, today=today),
+            DateRange(date(2026, 8, 12), date(2026, 8, 15)),
+        )
+        self.assertNotEqual(
+            physical_occupancy(later, today=today),
+            DateRange(later.requested_start, later.requested_end),
+        )
+
+        # Approved window starts before the requested start.
+        earlier = approved((date(2026, 8, 20), date(2026, 8, 25)), (date(2026, 8, 12), date(2026, 8, 15)))
+        self.assertEqual(
+            physical_occupancy(earlier, today=today),
+            DateRange(date(2026, 8, 12), date(2026, 8, 15)),
+        )
+
+        # Revised end extends the approved window; requested dates remain irrelevant.
+        extended = approved(
+            (date(2026, 8, 10), date(2026, 8, 13)),
+            (date(2026, 8, 12), date(2026, 8, 15)),
+            revised_end=date(2026, 8, 18),
+        )
+        self.assertEqual(
+            physical_occupancy(extended, today=today),
+            DateRange(date(2026, 8, 12), date(2026, 8, 18)),
+        )
+
+    def test_ongoing_occupancy_boundaries(self) -> None:
+        wt = WorkTypeInfo(work_type_id=1, code="EXCAVATION", resurfaces=False, excavates=True)
+
+        def ongoing(approved_end: date, actual_start: date, revised_end: date | None = None) -> WorkSnapshot:
+            return WorkSnapshot(
+                work_id=31,
+                section_id=1,
+                department_id=1,
+                work_type=wt,
+                status="ONGOING",
+                closure_level="PARTIAL",
+                requested_start=date(2026, 8, 1),
+                requested_end=date(2026, 8, 3),
+                approved_start=date(2026, 8, 5),
+                approved_end=approved_end,
+                revised_end=revised_end,
+                actual_start=actual_start,
+            )
+
+        # today == effective end: not overdue, ends exactly on effective end.
+        self.assertEqual(
+            physical_occupancy(ongoing(date(2026, 8, 12), date(2026, 8, 7)), today=date(2026, 8, 12)),
+            DateRange(date(2026, 8, 7), date(2026, 8, 12)),
+        )
+        # today one day past the effective end: overdue, extends to today.
+        self.assertEqual(
+            physical_occupancy(ongoing(date(2026, 8, 12), date(2026, 8, 7)), today=date(2026, 8, 13)),
+            DateRange(date(2026, 8, 7), date(2026, 8, 13)),
+        )
+        # Overdue past a revised end: extends from actual_start to today, not to either planned end.
+        self.assertEqual(
+            physical_occupancy(ongoing(date(2026, 8, 8), date(2026, 8, 6), revised_end=date(2026, 8, 10)), today=date(2026, 8, 20)),
+            DateRange(date(2026, 8, 6), date(2026, 8, 20)),
+        )
+        # Not yet due, and today precedes actual_start: end stays at the effective end.
+        self.assertEqual(
+            physical_occupancy(ongoing(date(2026, 8, 12), date(2026, 8, 7)), today=date(2026, 8, 1)),
+            DateRange(date(2026, 8, 7), date(2026, 8, 12)),
+        )

@@ -74,6 +74,13 @@ def _require_date(value: date, field_name: str) -> date:
     return value
 
 
+def _require_choice(value: object, allowed: frozenset[str], field_name: str) -> None:
+    # Check the type first: set membership hashes the value, so an unhashable
+    # value (for example a list) would otherwise raise TypeError, not ValueError.
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"Unsupported {field_name}: {value!r}")
+
+
 @dataclass(frozen=True)
 class WorkTypeInfo:
     """Pure-Python projection of work-type flags."""
@@ -138,10 +145,8 @@ class WorkSnapshot:
         _require_positive_int(self.department_id, "department_id")
         if not isinstance(self.work_type, WorkTypeInfo):
             raise ValueError("work_type must be a WorkTypeInfo instance")
-        if self.status not in _WORK_STATUSES:
-            raise ValueError(f"Unsupported status: {self.status!r}")
-        if self.closure_level not in _CLOSURE_LEVELS:
-            raise ValueError(f"Unsupported closure_level: {self.closure_level!r}")
+        _require_choice(self.status, _WORK_STATUSES, "status")
+        _require_choice(self.closure_level, _CLOSURE_LEVELS, "closure_level")
         if self.submitted_at is not None:
             _require_aware_datetime(self.submitted_at, "submitted_at")
         _require_date(self.requested_start, "requested_start")
@@ -235,8 +240,8 @@ class WorkSnapshot:
         # CANCELLED
         if self.actual_start is not None or self.actual_end is not None:
             raise ValueError("CANCELLED work must not have actual_start or actual_end")
-        if self.cancellation_kind is not None and self.cancellation_kind not in _CANCELLATION_KINDS:
-            raise ValueError(f"Unsupported cancellation_kind: {self.cancellation_kind!r}")
+        if self.cancellation_kind is not None:
+            _require_choice(self.cancellation_kind, _CANCELLATION_KINDS, "cancellation_kind")
         if self.cancellation_kind == "WITHDRAWN_PENDING":
             if any(v is not None for v in (self.approved_start, self.approved_end, self.revised_end)):
                 raise ValueError("WITHDRAWN_PENDING work must not have approved dates")
@@ -305,10 +310,11 @@ class ValidationResult:
     short_notice: bool = False
 
     def __post_init__(self) -> None:
-        if self.outcome not in _VALIDATION_OUTCOMES:
-            raise ValueError(f"Unsupported outcome: {self.outcome!r}")
-        if self.reason_code is not None and self.reason_code not in _VALIDATION_REASON_CODES:
-            raise ValueError(f"Unsupported reason_code: {self.reason_code!r}")
+        _require_choice(self.outcome, _VALIDATION_OUTCOMES, "outcome")
+        if self.reason_code is not None:
+            _require_choice(self.reason_code, _VALIDATION_REASON_CODES, "reason_code")
+        if not isinstance(self.message, str):
+            raise ValueError(f"message must be a string, got {self.message!r}")
         if not isinstance(self.short_notice, bool):
             raise ValueError("short_notice must be a bool")
         if self.computed_end is not None:
@@ -353,11 +359,8 @@ class ConflictItem:
             raise ValueError(
                 f"work_a_id ({self.work_a_id}) must be < work_b_id ({self.work_b_id})"
             )
-        if self.work_a_status not in _WORK_STATUSES:
-            raise ValueError(f"Unsupported work_a_status: {self.work_a_status!r}")
-        if self.work_b_status not in _WORK_STATUSES:
-            raise ValueError(f"Unsupported work_b_status: {self.work_b_status!r}")
+        _require_choice(self.work_a_status, _WORK_STATUSES, "work_a_status")
+        _require_choice(self.work_b_status, _WORK_STATUSES, "work_b_status")
         if not isinstance(self.overlap_range, DateRange):
             raise ValueError("overlap_range must be a DateRange instance")
-        if self.need_code not in _CLASH_NEED_CODES:
-            raise ValueError(f"Unsupported need_code: {self.need_code!r}")
+        _require_choice(self.need_code, _CLASH_NEED_CODES, "need_code")
