@@ -13,6 +13,8 @@ from typing import Iterator
 from django.db import connection, transaction
 
 _PG_BIGINT_MAX = (1 << 63) - 1
+_MAX_ACTOR_LENGTH = 255
+_MAX_SYSTEM_NAME_LENGTH = _MAX_ACTOR_LENGTH - len("system:")
 _USER_ACTOR_RE = re.compile(r"^user:[1-9][0-9]*$")
 _SYSTEM_ACTOR_RE = re.compile(r"^system:[A-Za-z0-9._-]+$")
 _ANONYMOUS_ACTOR = "public:anonymous"
@@ -60,6 +62,10 @@ class Actor:
             raise ValueError(
                 "Actor.system requires a non-empty name matching [A-Za-z0-9._-]+."
             )
+        if len(clean) > _MAX_SYSTEM_NAME_LENGTH:
+            raise ValueError(
+                f"Actor.system name must be at most {_MAX_SYSTEM_NAME_LENGTH} characters."
+            )
         return f"system:{clean}"
 
     @staticmethod
@@ -85,7 +91,13 @@ def validate_actor(actor: str) -> str:
         raise ValueError(
             f"Invalid audit actor {actor!r}: user ID exceeds PostgreSQL bigint max ({_PG_BIGINT_MAX})."
         )
-    if _SYSTEM_ACTOR_RE.fullmatch(clean) or clean == _ANONYMOUS_ACTOR:
+    if _SYSTEM_ACTOR_RE.fullmatch(clean):
+        if len(clean) <= _MAX_ACTOR_LENGTH:
+            return clean
+        raise ValueError(
+            f"Invalid audit actor: system actor exceeds max length ({_MAX_ACTOR_LENGTH})."
+        )
+    if clean == _ANONYMOUS_ACTOR:
         return clean
     raise ValueError(
         f"Invalid audit actor {actor!r}. Expected 'user:<id>', 'system:<name>', or 'public:anonymous'."
