@@ -102,9 +102,17 @@ def find_conflicts(
         for jdx in range(idx + 1, count):
             work_j, occ_j = active_occupancies[jdx]
             assert work_j.work_id is not None
+            # `ranges_overlap` uses inclusive DateRange semantics, so the
+            # sweep can stop only once the next start is strictly past this
+            # interval's end. A shared boundary date still overlaps.
             if occ_j.start_date > occ_i.end_date:
                 break
-            if not ranges_overlap(occ_i, occ_j):
+            if not ranges_overlap(
+                occ_i.start_date,
+                occ_i.end_date,
+                occ_j.start_date,
+                occ_j.end_date,
+            ):
                 continue
 
             need_code = _classify_clash_pair(work_i.status, work_j.status)

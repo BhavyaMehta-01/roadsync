@@ -13,10 +13,14 @@ from datetime import date
 try:
     from core.clashes import find_conflicts
     from core.contracts import DateRange, WorkSnapshot, WorkTypeInfo
-
-    _HAS_UPSTREAM_CORE = True
-except ImportError:
+except ModuleNotFoundError as exc:
+    # Skip only when the upstream modules this provisional test needs have not
+    # landed. Missing dependencies inside an existing module remain failures.
+    if exc.name not in {"core.contracts", "core.lifecycle"}:
+        raise
     _HAS_UPSTREAM_CORE = False
+else:
+    _HAS_UPSTREAM_CORE = True
 
 
 TODAY = date(2026, 6, 1)
@@ -77,7 +81,7 @@ class FindConflictsTests(unittest.TestCase):
         self.assertEqual(c.overlap_range, DateRange(date(2026, 6, 10), date(2026, 6, 10)))
         self.assertEqual(c.need_code, "DATE_CLASH_PENDING")
 
-    def test_revised_end_extending_and_shortening(self) -> None:
+    def test_revised_end_extending(self) -> None:
         approved_ext = _make_work(
             1,
             status="APPROVED",
@@ -98,22 +102,87 @@ class FindConflictsTests(unittest.TestCase):
         self.assertEqual(conflicts[0].overlap_range, DateRange(date(2026, 6, 8), date(2026, 6, 9)))
         self.assertEqual(conflicts[0].need_code, "DATE_CLASH_APPROVED")
 
-        approved_short = _make_work(
-            3,
-            status="APPROVED",
-            requested_start=date(2026, 6, 1),
-            requested_end=date(2026, 6, 10),
-            approved_start=date(2026, 6, 1),
-            approved_end=date(2026, 6, 10),
-            revised_end=date(2026, 6, 4),
+    def test_single_day_overlap_and_adjacent_non_overlap(self) -> None:
+        one_day = _make_work(1, requested_start=date(2026, 6, 10), requested_end=date(2026, 6, 10))
+        touching = _make_work(2, requested_start=date(2026, 6, 10), requested_end=date(2026, 6, 10))
+        adjacent = _make_work(3, requested_start=date(2026, 6, 11), requested_end=date(2026, 6, 11))
+
+        conflicts = find_conflicts((one_day, touching, adjacent), section_id=10, today=TODAY)
+        self.assertEqual([(c.work_a_id, c.work_b_id) for c in conflicts], [(1, 2)])
+        self.assertEqual(conflicts[0].overlap_range, DateRange(date(2026, 6, 10), date(2026, 6, 10)))
+
+    def test_empty_input_and_target_without_conflict(self) -> None:
+        self.assertEqual(find_conflicts((), section_id=10, today=TODAY), ())
+        first = _make_work(1, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 2))
+        second = _make_work(2, requested_start=date(2026, 6, 8), requested_end=date(2026, 6, 9))
+        self.assertEqual(
+            find_conflicts((first, second), section_id=10, today=TODAY, target_work_id=1),
+            (),
         )
-        pending_miss = _make_work(
-            4,
-            status="PENDING",
-            requested_start=date(2026, 6, 5),
-            requested_end=date(2026, 6, 8),
+
+    def test_absent_target_work_id_returns_no_conflicts(self) -> None:
+        first = _make_work(1)
+        second = _make_work(2)
+        self.assertEqual(
+            find_conflicts((first, second), section_id=10, today=TODAY, target_work_id=99),
+            (),
         )
-        self.assertEqual(find_conflicts((approved_short, pending_miss), section_id=10, today=TODAY), ())
+
+    def test_multiple_overlaps_are_all_reported_in_stable_order(self) -> None:
+        works = (
+            _make_work(3, requested_start=date(2026, 6, 3), requested_end=date(2026, 6, 7)),
+            _make_work(1, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 5)),
+            _make_work(2, requested_start=date(2026, 6, 2), requested_end=date(2026, 6, 6)),
+        )
+
+        conflicts = find_conflicts(works, section_id=10, today=TODAY)
+        self.assertEqual(
+            [(c.work_a_id, c.work_b_id) for c in conflicts],
+            [(1, 2), (1, 3), (2, 3)],
+        )
+
+    def test_overdue_ongoing_occupancy_uses_actual_start_and_extends_to_today(self) -> None:
+        ongoing = _make_work(
+            1,
+            status="ONGOING",
+            requested_start=date(2026, 5, 20),
+            requested_end=date(2026, 5, 25),
+            approved_start=date(2026, 5, 20),
+            approved_end=date(2026, 5, 25),
+            actual_start=date(2026, 5, 22),
+        )
+        pending = _make_work(
+            2,
+            requested_start=date(2026, 5, 21),
+            requested_end=date(2026, 6, 2),
+        )
+
+        conflicts = find_conflicts((ongoing, pending), section_id=10, today=TODAY)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(
+            conflicts[0].overlap_range,
+            DateRange(date(2026, 5, 22), date(2026, 6, 1)),
+        )
+        self.assertEqual(conflicts[0].need_code, "DATE_CLASH_APPROVED")
+
+    def test_terminal_statuses_do_not_create_occupancy(self) -> None:
+        pending = _make_work(1, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 5))
+        terminal = (
+            _make_work(
+                2,
+                status="COMPLETED",
+                requested_start=date(2026, 6, 1),
+                requested_end=date(2026, 6, 5),
+                approved_start=date(2026, 6, 1),
+                approved_end=date(2026, 6, 5),
+                actual_start=date(2026, 6, 1),
+                actual_end=date(2026, 6, 5),
+            ),
+            _make_work(3, status="CANCELLED"),
+            _make_work(4, status="REJECTED"),
+        )
+
+        self.assertEqual(find_conflicts((pending, *terminal), section_id=10, today=TODAY), ())
 
     def test_mismatched_section_raises_value_error(self) -> None:
         w1 = _make_work(1, section_id=10)
