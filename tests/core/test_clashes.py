@@ -111,6 +111,26 @@ class FindConflictsTests(unittest.TestCase):
         self.assertEqual([(c.work_a_id, c.work_b_id) for c in conflicts], [(1, 2)])
         self.assertEqual(conflicts[0].overlap_range, DateRange(date(2026, 6, 10), date(2026, 6, 10)))
 
+    def test_final_canonical_sort_overrides_sweep_pair_order(self) -> None:
+        # Traversal visits (2, 9) before (1, 9), but equal overlap ranges must
+        # be ordered by canonical work IDs after collection.
+        short = _make_work(9, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 3))
+        middle = _make_work(2, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 5))
+        long = _make_work(1, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 10))
+
+        conflicts = find_conflicts((long, middle, short), section_id=10, today=TODAY)
+        self.assertEqual(
+            [
+                (c.overlap_range.start_date, c.overlap_range.end_date, c.work_a_id, c.work_b_id)
+                for c in conflicts
+            ],
+            [
+                (date(2026, 6, 1), date(2026, 6, 3), 1, 9),
+                (date(2026, 6, 1), date(2026, 6, 3), 2, 9),
+                (date(2026, 6, 1), date(2026, 6, 5), 1, 2),
+            ],
+        )
+
     def test_empty_input_and_target_without_conflict(self) -> None:
         self.assertEqual(find_conflicts((), section_id=10, today=TODAY), ())
         first = _make_work(1, requested_start=date(2026, 6, 1), requested_end=date(2026, 6, 2))
@@ -121,6 +141,7 @@ class FindConflictsTests(unittest.TestCase):
         )
 
     def test_absent_target_work_id_returns_no_conflicts(self) -> None:
+        """PROVISIONAL D-22: absent target IDs currently yield no conflicts."""
         first = _make_work(1)
         second = _make_work(2)
         self.assertEqual(
@@ -141,7 +162,8 @@ class FindConflictsTests(unittest.TestCase):
             [(1, 2), (1, 3), (2, 3)],
         )
 
-    def test_overdue_ongoing_occupancy_uses_actual_start_and_extends_to_today(self) -> None:
+    def test_provisional_d21_ongoing_uses_actual_start_and_extends_to_today(self) -> None:
+        """PROVISIONAL D-21: actual_start is used and overdue occupancy reaches today."""
         ongoing = _make_work(
             1,
             status="ONGOING",
@@ -162,6 +184,31 @@ class FindConflictsTests(unittest.TestCase):
         self.assertEqual(
             conflicts[0].overlap_range,
             DateRange(date(2026, 5, 22), date(2026, 6, 1)),
+        )
+        self.assertEqual(conflicts[0].need_code, "DATE_CLASH_APPROVED")
+
+    def test_ongoing_actual_start_equal_to_approved_start(self) -> None:
+        # D-21-neutral: this case does not choose between differing starts.
+        ongoing = _make_work(
+            1,
+            status="ONGOING",
+            requested_start=date(2026, 6, 1),
+            requested_end=date(2026, 6, 5),
+            approved_start=date(2026, 6, 1),
+            approved_end=date(2026, 6, 5),
+            actual_start=date(2026, 6, 1),
+        )
+        pending = _make_work(
+            2,
+            requested_start=date(2026, 6, 3),
+            requested_end=date(2026, 6, 4),
+        )
+
+        conflicts = find_conflicts((ongoing, pending), section_id=10, today=TODAY)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(
+            conflicts[0].overlap_range,
+            DateRange(date(2026, 6, 3), date(2026, 6, 4)),
         )
         self.assertEqual(conflicts[0].need_code, "DATE_CLASH_APPROVED")
 
@@ -257,6 +304,10 @@ class FindConflictsTests(unittest.TestCase):
             find_conflicts((_make_work(0),), section_id=10, today=TODAY)
         with self.assertRaises(ValueError):
             find_conflicts((_make_work(1), _make_work(1)), section_id=10, today=TODAY)
+
+    def test_nonpositive_section_id_raises_for_empty_works(self) -> None:
+        with self.assertRaises(ValueError):
+            find_conflicts((), section_id=0, today=TODAY)
 
     def test_deterministic_ordering_across_shuffled_inputs(self) -> None:
         works = [

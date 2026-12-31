@@ -89,7 +89,8 @@ def find_conflicts(
             continue
         active_occupancies.append((work, occupancy))
 
-    # Sort by (start_date, end_date, work_id) for sweep-line pruning and determinism.
+    # Sort pair traversal for stable behavior; lifecycle.ranges_overlap is the
+    # sole authority for deciding whether two intervals overlap.
     active_occupancies.sort(
         key=lambda item: (item[1].start_date, item[1].end_date, item[0].work_id or 0)
     )
@@ -102,11 +103,6 @@ def find_conflicts(
         for jdx in range(idx + 1, count):
             work_j, occ_j = active_occupancies[jdx]
             assert work_j.work_id is not None
-            # `ranges_overlap` uses inclusive DateRange semantics, so the
-            # sweep can stop only once the next start is strictly past this
-            # interval's end. A shared boundary date still overlaps.
-            if occ_j.start_date > occ_i.end_date:
-                break
             if not ranges_overlap(
                 occ_i.start_date,
                 occ_i.end_date,
