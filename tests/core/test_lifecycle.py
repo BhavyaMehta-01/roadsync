@@ -2,10 +2,12 @@
 from datetime import date
 import unittest
 
+from core.contracts import DateRange, WorkSnapshot, WorkTypeInfo
 from core.lifecycle import (
     compute_end_date,
     effective_end,
     has_short_notice,
+    physical_occupancy,
     ranges_overlap,
 )
 
@@ -105,3 +107,168 @@ class LifecycleDateHelpersTests(unittest.TestCase):
         # Custom non-zero min_notice_days = 3 (N + 2 short notice, N + 3 valid)
         self.assertTrue(has_short_notice(date(2026, 7, 12), today, min_notice_days=3))
         self.assertFalse(has_short_notice(date(2026, 7, 13), today, min_notice_days=3))
+
+    def test_physical_occupancy_by_status(self) -> None:
+        wt = WorkTypeInfo(work_type_id=1, code="EXCAVATION", resurfaces=False, excavates=True)
+        today = date(2026, 8, 10)
+
+        pending = WorkSnapshot(
+            work_id=1,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="PENDING",
+            closure_level="NONE",
+            requested_start=date(2026, 8, 20),
+            requested_end=date(2026, 8, 25),
+        )
+        self.assertEqual(
+            physical_occupancy(pending, today=today),
+            DateRange(date(2026, 8, 20), date(2026, 8, 25)),
+        )
+
+        approved = WorkSnapshot(
+            work_id=2,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="APPROVED",
+            closure_level="PARTIAL",
+            requested_start=date(2026, 8, 12),
+            requested_end=date(2026, 8, 15),
+            approved_start=date(2026, 8, 12),
+            approved_end=date(2026, 8, 15),
+            revised_end=date(2026, 8, 18),
+        )
+        self.assertEqual(
+            physical_occupancy(approved, today=today),
+            DateRange(date(2026, 8, 12), date(2026, 8, 18)),
+        )
+
+        approved_no_revision = WorkSnapshot(
+            work_id=20,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="APPROVED",
+            closure_level="NONE",
+            requested_start=date(2026, 8, 12),
+            requested_end=date(2026, 8, 15),
+            approved_start=date(2026, 8, 12),
+            approved_end=date(2026, 8, 15),
+        )
+        self.assertEqual(
+            physical_occupancy(approved_no_revision, today=today),
+            DateRange(date(2026, 8, 12), date(2026, 8, 15)),
+        )
+
+        # ONGOING with revised_end extending past today: uses revised_end
+        ongoing_extended = WorkSnapshot(
+            work_id=21,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="ONGOING",
+            closure_level="FULL",
+            requested_start=date(2026, 8, 5),
+            requested_end=date(2026, 8, 12),
+            approved_start=date(2026, 8, 5),
+            approved_end=date(2026, 8, 12),
+            revised_end=date(2026, 8, 16),
+            actual_start=date(2026, 8, 6),
+        )
+        self.assertEqual(
+            physical_occupancy(ongoing_extended, today=today),
+            DateRange(date(2026, 8, 6), date(2026, 8, 16)),
+        )
+
+        # ONGOING single-day boundary where actual_start == approved_end == today
+        ongoing_same_day = WorkSnapshot(
+            work_id=22,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="ONGOING",
+            closure_level="NONE",
+            requested_start=today,
+            requested_end=today,
+            approved_start=today,
+            approved_end=today,
+            actual_start=today,
+        )
+        self.assertEqual(
+            physical_occupancy(ongoing_same_day, today=today),
+            DateRange(today, today),
+        )
+
+        # ONGOING within approved window: starts at actual_start, ends at effective_end
+        ongoing_on_time = WorkSnapshot(
+            work_id=3,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="ONGOING",
+            closure_level="FULL",
+            requested_start=date(2026, 8, 5),
+            requested_end=date(2026, 8, 15),
+            approved_start=date(2026, 8, 5),
+            approved_end=date(2026, 8, 15),
+            actual_start=date(2026, 8, 7),
+        )
+        self.assertEqual(
+            physical_occupancy(ongoing_on_time, today=today),
+            DateRange(date(2026, 8, 7), date(2026, 8, 15)),
+        )
+
+        # Overdue ONGOING: extends to today, starts at actual_start
+        ongoing_overdue = WorkSnapshot(
+            work_id=4,
+            section_id=1,
+            department_id=1,
+            work_type=wt,
+            status="ONGOING",
+            closure_level="FULL",
+            requested_start=date(2026, 8, 1),
+            requested_end=date(2026, 8, 5),
+            approved_start=date(2026, 8, 1),
+            approved_end=date(2026, 8, 5),
+            actual_start=date(2026, 8, 2),
+        )
+        self.assertEqual(
+            physical_occupancy(ongoing_overdue, today=today),
+            DateRange(date(2026, 8, 2), today),
+        )
+
+        for terminal_status, kwargs in (
+            (
+                "COMPLETED",
+                {
+                    "approved_start": date(2026, 8, 1),
+                    "approved_end": date(2026, 8, 5),
+                    "actual_start": date(2026, 8, 1),
+                    "actual_end": date(2026, 8, 5),
+                },
+            ),
+            ("REJECTED", {}),
+            ("CANCELLED", {"cancellation_kind": "WITHDRAWN_PENDING"}),
+            (
+                "CANCELLED",
+                {
+                    "cancellation_kind": "CANCELLED_APPROVED",
+                    "approved_start": date(2026, 8, 1),
+                    "approved_end": date(2026, 8, 5),
+                },
+            ),
+        ):
+            terminal = WorkSnapshot(
+                work_id=5,
+                section_id=1,
+                department_id=1,
+                work_type=wt,
+                status=terminal_status,
+                closure_level="NONE",
+                requested_start=date(2026, 8, 1),
+                requested_end=date(2026, 8, 5),
+                **kwargs,
+            )
+            self.assertIsNone(physical_occupancy(terminal, today=today))

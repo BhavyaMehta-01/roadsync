@@ -1,13 +1,9 @@
-"""Independent pure-Python calendar date helpers for RoadSync (`core/lifecycle.py`).
-
-Phase 2 scope: implements only the four confirmed date-calculation helpers
-(`effective_end`, `ranges_overlap`, `compute_end_date`, `has_short_notice`).
-`physical_occupancy`, `validate_*` functions, and defensive error/result
-semantics remain deferred pending resolution of D-01, D-02, D-13, D-21, and D-25.
-"""
+"""Independent pure-Python calendar date helpers and occupancy for RoadSync (`core/lifecycle.py`)."""
 from __future__ import annotations
 
 from datetime import date, timedelta
+
+from .contracts import DateRange, WorkSnapshot
 
 
 def effective_end(approved_end: date, revised_end: date | None = None) -> date:
@@ -50,3 +46,23 @@ def has_short_notice(
     defensive validation remains deferred under D-02 and D-25.
     """
     return requested_start < today + timedelta(days=min_notice_days)
+
+
+def physical_occupancy(work: WorkSnapshot, *, today: date) -> DateRange | None:
+    """Return the active physical occupancy DateRange for a work, or None if terminal."""
+    if work.status == "PENDING":
+        return DateRange(work.requested_start, work.requested_end)
+    if work.status == "APPROVED":
+        assert work.approved_start is not None and work.approved_end is not None
+        return DateRange(
+            work.approved_start,
+            effective_end(work.approved_end, work.revised_end),
+        )
+    if work.status == "ONGOING":
+        assert (
+            work.approved_end is not None
+            and work.actual_start is not None
+        )
+        end = max(effective_end(work.approved_end, work.revised_end), today)
+        return DateRange(work.actual_start, end)
+    return None
