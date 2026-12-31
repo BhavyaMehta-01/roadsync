@@ -159,3 +159,67 @@ class PlannerTests(unittest.TestCase):
                                SectionHistory(10, day(1)),
                                PolicyConfig(resurfacing_protection_years=0), today=TODAY)
         self.assertEqual(result.status, "PROPOSED")
+
+    def test_seeded_schedule_invariants(self):
+        from core.lifecycle import physical_occupancy, ranges_overlap
+
+        rng = random.Random(271828)
+        for case in range(150):
+            works = []
+            for wid in range(1, rng.randint(2, 7)):
+                start = rng.randint(1, 16)
+                end = start + rng.randint(0, 4)
+                status = rng.choices(
+                    ["PENDING", "APPROVED", "ONGOING", "COMPLETED", "REJECTED"],
+                    [8, 3, 2, 1, 1],
+                )[0]
+                works.append(work(wid, rng.randint(1, 4), start, end, status=status))
+            types = list(range(1, 5))
+            rng.shuffle(types)
+            edges = tuple((types[i], types[j]) for i in range(4)
+                          for j in range(i + 1, 4) if rng.random() < 0.3)
+            with self.subTest(case=case):
+                result = plan(works, edges, horizon_days=30)
+                self.assertEqual(result, plan(reversed(works), reversed(edges), horizon_days=30))
+                if result.status == "INFEASIBLE":
+                    self.assertEqual(result.placements, ())
+                    continue
+
+                assigned = placements(result)
+                self.assertEqual(len(assigned), len(result.placements))
+                occupied = {}
+                sequence_dates = {}
+                for item in works:
+                    if item.work_id in assigned:
+                        start, end = assigned[item.work_id]
+                        self.assertEqual(item.status, "PENDING")
+                        self.assertGreaterEqual(start, max(TODAY, item.requested_start))
+                        self.assertEqual(end - start, item.requested_end - item.requested_start)
+                        occupied[item.work_id] = (start, end)
+                        sequence_dates[item.work_id] = (start, end)
+                    else:
+                        interval = physical_occupancy(item, today=TODAY)
+                        if interval:
+                            occupied[item.work_id] = (interval.start_date, interval.end_date)
+                            sequence_dates[item.work_id] = occupied[item.work_id]
+                        elif item.status == "COMPLETED":
+                            sequence_dates[item.work_id] = (item.actual_start, item.actual_end)
+
+                for a, (start_a, end_a) in occupied.items():
+                    for b, (start_b, end_b) in occupied.items():
+                        if a < b and (a in assigned or b in assigned):
+                            self.assertFalse(ranges_overlap(start_a, end_a, start_b, end_b))
+
+                reachable = set(edges)
+                for via in range(1, 5):
+                    reachable |= {(a, b) for a, x in reachable for y, b in reachable
+                                  if x == via == y}
+                for before in works:
+                    for after in works:
+                        if before.work_id not in assigned and after.work_id not in assigned:
+                            continue
+                        if (before.work_type.work_type_id, after.work_type.work_type_id) not in reachable:
+                            continue
+                        if before.work_id in sequence_dates and after.work_id in sequence_dates:
+                            self.assertLess(sequence_dates[before.work_id][1],
+                                            sequence_dates[after.work_id][0])
