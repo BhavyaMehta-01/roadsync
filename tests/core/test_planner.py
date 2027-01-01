@@ -393,12 +393,12 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(needs, expected)
 
     def test_multiple_initial_and_expanded_ids_are_sorted_and_disjoint(self):
-        works = (work(1, 1, 1, 3), work(7, 8, 2, 3),
-                 work(9, 2, 8, 9), work(2, 3, 12, 13))
+        works = (work(9, 1, 1, 3), work(7, 8, 2, 3),
+                 work(4, 2, 8, 9), work(2, 3, 12, 13))
         result = plan(works, ((1, 2), (2, 3)))
         self.assertEqual(result.status, "PROPOSED")
-        self.assertEqual(result.initial_participant_ids, (1, 7))
-        self.assertEqual(result.expanded_participant_ids, (2, 9))
+        self.assertEqual(result.initial_participant_ids, (7, 9))
+        self.assertEqual(result.expanded_participant_ids, (2, 4))
         self.assertTrue(set(result.initial_participant_ids).isdisjoint(result.expanded_participant_ids))
         self.assertEqual(result.unresolved_work_ids, ())
         self.assertEqual(result.infeasible_work_ids, ())
