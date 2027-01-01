@@ -35,6 +35,11 @@ ValidationReasonCode = Literal[
     "INVALID_EXTENSION_STATUS",
 ]
 ClashNeedCode = Literal["DATE_CLASH_PENDING", "DATE_CLASH_APPROVED"]
+ProtectionDirection = Literal[
+    "EXCAVATION_ON_RESURFACED",
+    "RESURFACING_ON_EXCAVATION",
+]
+ProtectionSeverity = Literal["HARD", "SOFT_WARNING"]
 
 _WORK_STATUSES = frozenset(get_args(WorkStatus))
 _CLOSURE_LEVELS = frozenset(get_args(ClosureLevel))
@@ -42,6 +47,9 @@ _CANCELLATION_KINDS = frozenset(get_args(CancellationKind))
 _VALIDATION_OUTCOMES = frozenset(get_args(ValidationOutcome))
 _VALIDATION_REASON_CODES = frozenset(get_args(ValidationReasonCode))
 _CLASH_NEED_CODES = frozenset(get_args(ClashNeedCode))
+_PROTECTION_DIRECTIONS = frozenset(get_args(ProtectionDirection))
+_PROTECTION_SEVERITIES = frozenset(get_args(ProtectionSeverity))
+_PROTECTION_OTHER_STATUSES = frozenset({"PENDING", "APPROVED", "ONGOING"})
 
 
 def _require_positive_int(value: int, field_name: str) -> int:
@@ -364,3 +372,104 @@ class ConflictItem:
         if not isinstance(self.overlap_range, DateRange):
             raise ValueError("overlap_range must be a DateRange instance")
         _require_choice(self.need_code, _CLASH_NEED_CODES, "need_code")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProtectionFinding:
+    """Single resurfacing/excavation protection finding on an atomic section."""
+
+    direction: ProtectionDirection
+    severity: ProtectionSeverity
+    other_work_id: int | None
+    other_status: WorkStatus | None
+    anchor_date: date
+    protected_range: DateRange
+    overlap_range: DateRange
+    message: str = ""
+
+    @property
+    def is_blocking(self) -> bool:
+        return self.severity == "HARD"
+
+    def __post_init__(self) -> None:
+        _require_choice(self.direction, _PROTECTION_DIRECTIONS, "direction")
+        _require_choice(self.severity, _PROTECTION_SEVERITIES, "severity")
+
+        if (self.other_work_id is None) != (self.other_status is None):
+            raise ValueError(
+                "other_work_id and other_status must either both be None or both be present"
+            )
+        if self.other_work_id is not None:
+            _require_positive_int(self.other_work_id, "other_work_id")
+            _require_choice(self.other_status, _PROTECTION_OTHER_STATUSES, "other_status")
+        else:
+            if self.direction != "EXCAVATION_ON_RESURFACED" or self.severity != "HARD":
+                raise ValueError(
+                    "History finding (other_work_id=None) is valid only for "
+                    "EXCAVATION_ON_RESURFACED with HARD severity"
+                )
+
+        _require_date(self.anchor_date, "anchor_date")
+        if not isinstance(self.protected_range, DateRange):
+            raise ValueError("protected_range must be a DateRange instance")
+        if not isinstance(self.overlap_range, DateRange):
+            raise ValueError("overlap_range must be a DateRange instance")
+        if self.protected_range.start_date != self.anchor_date:
+            raise ValueError(
+                f"protected_range.start_date ({self.protected_range.start_date}) "
+                f"must equal anchor_date ({self.anchor_date})"
+            )
+        if (
+            self.overlap_range.start_date < self.protected_range.start_date
+            or self.overlap_range.end_date > self.protected_range.end_date
+        ):
+            raise ValueError(
+                "overlap_range must be contained within protected_range"
+            )
+        if not isinstance(self.message, str):
+            raise ValueError("message must be a string")
+
+
+@dataclass(frozen=True)
+class ProtectionResult:
+    """Aggregated resurfacing protection evaluation result for a section."""
+
+    protection_years: int
+    findings: tuple[ProtectionFinding, ...] = ()
+
+    @property
+    def is_blocked(self) -> bool:
+        return any(finding.is_blocking for finding in self.findings)
+
+    @property
+    def has_warnings(self) -> bool:
+        return any(finding.severity == "SOFT_WARNING" for finding in self.findings)
+
+    def __post_init__(self) -> None:
+        _require_non_negative_int(self.protection_years, "protection_years")
+        if not isinstance(self.findings, tuple):
+            raise ValueError("findings must be a tuple of ProtectionFinding instances")
+        for finding in self.findings:
+            if not isinstance(finding, ProtectionFinding):
+                raise ValueError("findings must contain only ProtectionFinding instances")
+        if self.protection_years == 0 and self.findings:
+            raise ValueError("findings must be empty when protection_years == 0")
+
+        keys = [(finding.direction, finding.other_work_id) for finding in self.findings]
+        if len(set(keys)) != len(keys):
+            raise ValueError("findings must be unique per (direction, other_work_id)")
+
+        expected_order = tuple(
+            sorted(
+                self.findings,
+                key=lambda f: (
+                    f.direction,
+                    f.other_work_id is not None,
+                    f.other_work_id or 0,
+                ),
+            )
+        )
+        if self.findings != expected_order:
+            raise ValueError(
+                "findings must be sorted deterministically by (direction, history first, other_work_id)"
+            )
