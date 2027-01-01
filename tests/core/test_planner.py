@@ -223,3 +223,70 @@ class PlannerTests(unittest.TestCase):
                         if before.work_id in sequence_dates and after.work_id in sequence_dates:
                             self.assertLess(sequence_dates[before.work_id][1],
                                             sequence_dates[after.work_id][0])
+
+    def test_f1_forward_expansion_moves_successor(self):
+        works = (work(1, 1, 1, 3), work(2, 2, 5, 6),
+                 work(3, 3, 1, 4, status="APPROVED"))
+        result = plan(works, ((1, 2),))
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(placements(result), {1: (day(5), day(7)), 2: (day(8), day(9))})
+
+    def test_forward_closure_includes_all_instances_and_missing_types(self):
+        works = (work(1, 1, 1, 3), work(2, 3, 5, 6), work(4, 3, 7, 8),
+                 work(5, 4, 9, 10), work(3, 9, 1, 4, status="APPROVED"),
+                 work(6, 8, 20, 21))
+        edges = ((1, 2), (2, 3), (3, 4))
+        result = plan(works, edges)
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(placements(result), {
+            1: (day(5), day(7)), 2: (day(8), day(9)),
+            4: (day(10), day(11)), 5: (day(12), day(13)),
+        })
+        self.assertNotIn(6, placements(result))
+        self.assertEqual(result, plan(reversed(works), reversed(edges)))
+
+    def test_fixed_descendants_are_never_moved(self):
+        works = (work(1, 1, 1, 2), work(2, 9, 1, 3, status="APPROVED"),
+                 work(3, 2, 8, 9, status="APPROVED"),
+                 work(4, 2, 11, 12, status="ONGOING"),
+                 work(5, 2, 14, 15, status="COMPLETED"))
+        result = plan(works, ((1, 2),))
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(placements(result), {1: (day(4), day(5))})
+
+    def test_expanded_unchanged_work_is_omitted(self):
+        result = plan((work(1, 1, 1, 2), work(2, 2, 10, 11),
+                       work(3, 3, 1, 3, status="APPROVED")), ((1, 2),))
+        self.assertEqual(placements(result), {1: (day(4), day(5))})
+
+    def test_unrelated_participants_are_not_artificially_serialized(self):
+        result = plan((work(1, 1, 1, 2), work(2, 2, 3, 3),
+                       work(3, 3, 1, 3, status="APPROVED"),
+                       work(4, 4, 5, 10, status="APPROVED")))
+        self.assertEqual(placements(result), {1: (day(11), day(12)), 2: (day(4), day(4))})
+
+    def test_collision_does_not_expand_unrelated_pending(self):
+        result = plan((work(1, 1, 1, 2), work(2, 9, 1, 3, status="APPROVED"),
+                       work(3, 3, 4, 5)))
+        self.assertEqual(placements(result), {1: (day(6), day(7))})
+
+    def test_successor_requested_earlier_still_follows_predecessor(self):
+        result = plan((work(1, 1, 8, 9), work(2, 2, 1, 2)), ((1, 2),))
+        self.assertEqual(placements(result), {1: (day(8), day(9)), 2: (day(10), day(11))})
+
+    def test_expansion_respects_fixed_successor_and_reports_only_failed_work(self):
+        result = plan((work(1, 1, 1, 2), work(2, 2, 4, 5),
+                       work(3, 9, 1, 3, status="APPROVED"),
+                       work(4, 3, 6, 7, status="APPROVED")), ((1, 2), (2, 3)))
+        self.assertEqual(result.status, "INFEASIBLE")
+        self.assertEqual(result.infeasible_work_ids, (2,))
+        self.assertEqual(result.placements, ())
+
+    def test_d10_greedy_policy_can_miss_a_feasible_reordering(self):
+        # D-10 chooses work 1 first. Choosing work 2 first could instead
+        # leave work 2 on day 2 and move work 1 to days 6–8.
+        result = plan((work(1, 1, 1, 3), work(2, 2, 2, 2),
+                       work(3, 3, 4, 5, status="APPROVED")), ((2, 3),))
+        self.assertEqual(result.status, "INFEASIBLE")
+        self.assertEqual(result.infeasible_work_ids, (2,))
+        self.assertIn("deterministic placement policy", result.infeasibility_reason)

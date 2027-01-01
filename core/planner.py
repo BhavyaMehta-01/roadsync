@@ -179,14 +179,22 @@ def generate_plan(
     nodes.update(n for edge in rules for n in edge)
     ranks = dict(_topological_ranks(nodes, rules))
     by_id = {w.work_id: w for w in works}
+    initial = set(participants)
+    initial_types = {by_id[wid].work_type.work_type_id for wid in initial}
+    # Reachability includes types with no work instances in this section.
+    participants = initial | {
+        w.work_id for w in works
+        if w.status == "PENDING" and w.work_id is not None
+        and ancestors.get(w.work_type.work_type_id, set()) & initial_types
+    }
     remaining = set(participants)
+    placed_ranges: dict[int, DateRange] = {}
     placements: list[PlanPlacement] = []
     fixed = [(w, _sequence_range(w, today)) for w in works if w.work_id not in participants]
     occupied = [
         occ for w in works if w.work_id not in participants
         if (occ := physical_occupancy(w, today=today)) is not None
     ]
-    previous_end: date | None = None
 
     while remaining:
         eligible = [
@@ -204,8 +212,6 @@ def generate_plan(
         # Ordinals allow an impossible bound beyond date.max/before date.min
         # without overflowing calendar arithmetic.
         earliest = max(work.requested_start.toordinal(), today.toordinal())
-        if previous_end is not None:
-            earliest = max(earliest, previous_end.toordinal() + 1)
         latest_end = date.max.toordinal()
         for other, interval in fixed:
             if interval is None:
@@ -215,7 +221,10 @@ def generate_plan(
                 earliest = max(earliest, interval.end_date.toordinal() + 1)
             if type_id in ancestors.get(other_type, set()):
                 latest_end = min(latest_end, interval.start_date.toordinal() - 1)
-        # Earlier placed predecessors are included in previous_end.
+        # Only actual predecessors impose a sequencing lower bound.
+        for other_id, interval in placed_ranges.items():
+            if by_id[other_id].work_type.work_type_id in predecessors:
+                earliest = max(earliest, interval.end_date.toordinal() + 1)
         duration = (work.requested_end - work.requested_start).days + 1
         candidate_day = earliest
         last_start = min(earliest + horizon_days, date.max.toordinal())
@@ -233,13 +242,17 @@ def generate_plan(
             return PlanResult(
                 section.section_id, "INFEASIBLE", needs,
                 infeasibility_code="NO_FEASIBLE_WINDOW",
-                infeasibility_reason=f"Work {wid} cannot fit within fixed constraints and horizon",
-                infeasible_work_ids=tuple(sorted(remaining)),
+                infeasibility_reason=f"Work {wid} cannot fit under the deterministic placement policy and horizon",
+                infeasible_work_ids=(wid,),
             )
         occupied.append(found)
-        previous_end = found.end_date
-        placements.append(PlanPlacement(section.section_id, wid, found.start_date,
-                                        found.end_date, ranks[type_id],
-                                        "Earliest eligible sequential placement"))
+        placed_ranges[wid] = found
+        if wid in initial or (found.start_date, found.end_date) != (
+            work.requested_start, work.requested_end
+        ):
+            placements.append(PlanPlacement(section.section_id, wid, found.start_date,
+                                            found.end_date, ranks[type_id],
+                                            "Earliest eligible sequential placement"))
         remaining.remove(wid)
+    placements.sort(key=lambda p: (p.proposed_start, p.proposed_end, p.work_id))
     return PlanResult(section.section_id, "PROPOSED", needs, tuple(placements))
