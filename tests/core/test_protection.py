@@ -145,6 +145,91 @@ class ProtectionTests(unittest.TestCase):
                 self.assertEqual(finding.anchor_date, date(2090, 6, 6))
                 self.assertEqual(finding.overlap_range, DateRange(date(2090, 6, 7), date(2090, 6, 8)))
 
+    def test_excavation_candidate_ignores_resurfacing_in_another_section(self) -> None:
+        candidate = _work(
+            10, excavates=True, start=date(2090, 6, 7), end=date(2090, 6, 8)
+        )
+        other_section_resurfacing = _work(
+            1,
+            section_id=8,
+            resurfaces=True,
+            start=date(2090, 6, 4),
+            end=date(2090, 6, 6),
+        )
+
+        result = check_protection(
+            candidate,
+            works=(other_section_resurfacing,),
+            section_history=None,
+            policy=PolicyConfig(resurfacing_protection_years=1),
+            today=TODAY,
+        )
+
+        self.assertEqual(result.findings, ())
+
+    def test_candidate_ongoing_occupancy_uses_explicit_today(self) -> None:
+        candidate = _work(
+            10,
+            status="ONGOING",
+            excavates=True,
+            start=date(2090, 6, 1),
+            end=date(2090, 6, 2),
+        )
+        today = date(2090, 6, 5)
+
+        result = check_protection(
+            candidate,
+            works=(),
+            section_history=SectionHistory(7, today),
+            policy=PolicyConfig(resurfacing_protection_years=1),
+            today=today,
+        )
+
+        self.assertEqual(len(result.findings), 1)
+        self.assertEqual(result.findings[0].overlap_range, DateRange(today, today))
+
+    def test_existing_ongoing_resurfacing_occupancy_uses_explicit_today(self) -> None:
+        candidate = _work(
+            10, excavates=True, start=date(2090, 6, 5), end=date(2090, 6, 5)
+        )
+        resurfacing = _work(
+            1,
+            status="ONGOING",
+            resurfaces=True,
+            start=date(2090, 6, 1),
+            end=date(2090, 6, 2),
+        )
+        today = date(2090, 6, 5)
+
+        result = check_protection(
+            candidate,
+            works=(resurfacing,),
+            section_history=None,
+            policy=PolicyConfig(resurfacing_protection_years=1),
+            today=today,
+        )
+
+        self.assertEqual(len(result.findings), 1)
+        self.assertEqual(result.findings[0].anchor_date, today)
+
+    def test_zero_protection_years_returns_empty_result_before_checks(self) -> None:
+        candidate = _work(
+            10, excavates=True, start=date(2090, 6, 5), end=date(2090, 6, 5)
+        )
+
+        result = check_protection(
+            candidate,
+            works=(),
+            section_history=SectionHistory(7, date(2090, 6, 5)),
+            policy=PolicyConfig(resurfacing_protection_years=0),
+            today=TODAY,
+        )
+
+        self.assertEqual(result.protection_years, 0)
+        self.assertEqual(result.findings, ())
+        self.assertFalse(result.is_blocked)
+        self.assertFalse(result.has_warnings)
+
     def test_reverse_direction_checks_excavation_after_candidate_resurfacing(self) -> None:
         candidate = _work(
             10, resurfaces=True, start=date(2090, 6, 1), end=date(2090, 6, 3)
