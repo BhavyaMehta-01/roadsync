@@ -37,7 +37,11 @@ class PlanPlacement:
 class PlanResult:
     """A proposal or a failure under the deterministic placement policy.
 
-    Participant IDs are sorted and disjoint. A rule cycle is detected before
+    Participant IDs are sorted and disjoint. expanded_participant_ids identifies
+    works allowed to move because of sequencing expansion. It does not mean
+    every listed work moved. Determine actual movement from placements by
+    comparing proposed and requested dates.
+    A rule cycle is detected before
     participation is analysed, so all ID lists are empty for RULE_CYCLE.
     On NO_FEASIBLE_WINDOW, infeasible_work_ids identifies the first work
     that could not be placed under the chosen greedy schedule.
