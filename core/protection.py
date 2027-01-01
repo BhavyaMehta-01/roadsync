@@ -1,7 +1,7 @@
 """Pure-Python resurfacing and excavation protection checks."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from .contracts import (
     DateRange,
@@ -42,12 +42,13 @@ def check_protection(
     works: tuple[WorkSnapshot, ...],
     section_history: SectionHistory | None,
     policy: PolicyConfig,
+    today: date,
 ) -> ProtectionResult:
-    """Check a candidate against resurfacing history and existing excavation.
+    """Check a candidate against resurfacing history and existing works.
 
     ``works`` contains persisted existing work snapshots; the candidate is
-    separate. Physical occupancy is interpreted by the shared lifecycle helper
-    using the current calendar date for its overdue-ONGOING rule.
+    separate. ``today`` is passed to the shared lifecycle helper for its
+    overdue-ONGOING occupancy rule.
     """
     if not isinstance(candidate, WorkSnapshot):
         raise ValueError("candidate must be a WorkSnapshot instance")
@@ -57,6 +58,8 @@ def check_protection(
         raise ValueError("section_history must be a SectionHistory instance or None")
     if not isinstance(policy, PolicyConfig):
         raise ValueError("policy must be a PolicyConfig instance")
+    if not isinstance(today, date) or isinstance(today, datetime):
+        raise ValueError("today must be a date instance")
     if (
         section_history is not None
         and section_history.section_id != candidate.section_id
@@ -79,7 +82,6 @@ def check_protection(
     if years == 0:
         return ProtectionResult(protection_years=0)
 
-    today = date.today()
     findings: list[ProtectionFinding] = []
     candidate_range = physical_occupancy(candidate, today=today)
 
@@ -107,6 +109,36 @@ def check_protection(
                 )
             )
 
+    if candidate.work_type.excavates and candidate_range is not None:
+        for work in works:
+            if work.work_id == candidate.work_id:
+                continue
+            if work.section_id != candidate.section_id:
+                continue
+            if not work.work_type.resurfaces:
+                continue
+
+            resurfacing_range = physical_occupancy(work, today=today)
+            if resurfacing_range is None:
+                continue
+            anchor = resurfacing_range.end_date
+            protected = DateRange(anchor, _protection_end(anchor, years))
+            overlap = _overlap(candidate_range, protected)
+            if overlap is None:
+                continue
+            severity = "SOFT_WARNING" if work.status == "PENDING" else "HARD"
+            findings.append(
+                ProtectionFinding(
+                    direction="EXCAVATION_ON_RESURFACED",
+                    severity=severity,
+                    other_work_id=work.work_id,
+                    other_status=work.status,
+                    anchor_date=anchor,
+                    protected_range=protected,
+                    overlap_range=overlap,
+                )
+            )
+
     if candidate.work_type.resurfaces and candidate_range is not None:
         for work in works:
             # The API says works excludes candidate; guard against accidental
@@ -121,9 +153,9 @@ def check_protection(
             excavation_range = physical_occupancy(work, today=today)
             if excavation_range is None:
                 continue
-            anchor = excavation_range.end_date
+            anchor = candidate_range.end_date
             protected = DateRange(anchor, _protection_end(anchor, years))
-            overlap = _overlap(candidate_range, protected)
+            overlap = _overlap(excavation_range, protected)
             if overlap is None:
                 continue
             severity = "SOFT_WARNING" if work.status == "PENDING" else "HARD"
