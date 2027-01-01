@@ -293,31 +293,31 @@ class PlannerTests(unittest.TestCase):
 
     def test_result_distinguishes_initial_and_expanded_participants(self):
         works = (work(1, 1, 1, 3), work(2, 2, 5, 6),
-                 work(4, 3, 12, 13), work(5, 8, 20, 21),
+                 work(9, 3, 12, 13), work(5, 8, 20, 21),
                  work(3, 9, 1, 4, status="APPROVED"))
         edges = ((1, 2), (2, 3))
         result = plan(works, edges)
         self.assertEqual(result.status, "PROPOSED")
         self.assertEqual(result.initial_participant_ids, (1,))
-        self.assertEqual(result.expanded_participant_ids, (2, 4))
+        self.assertEqual(result.expanded_participant_ids, (2, 9))
         self.assertEqual(result.unresolved_work_ids, ())
         self.assertEqual(result.infeasible_work_ids, ())
-        # Work 4 is a participant even though its requested dates remain valid.
-        self.assertNotIn(4, placements(result))
+        # Work 9 is a participant even though its requested dates remain valid.
+        self.assertNotIn(9, placements(result))
         self.assertNotIn(5, placements(result))
         self.assertEqual(result, plan(reversed(works), reversed(edges)))
 
     def test_failure_distinguishes_failed_work_from_unattempted_descendants(self):
-        works = (work(1, 1, 1, 2), work(2, 2, 4, 5), work(5, 5, 9, 10),
+        works = (work(1, 1, 1, 2), work(2, 2, 4, 5), work(8, 5, 9, 10),
                  work(3, 9, 1, 3, status="APPROVED"),
                  work(4, 3, 6, 7, status="APPROVED"))
         edges = ((1, 2), (2, 3), (1, 5))
         result = plan(works, edges)
         self.assertEqual(result.status, "INFEASIBLE")
         self.assertEqual(result.initial_participant_ids, (1,))
-        self.assertEqual(result.expanded_participant_ids, (2, 5))
+        self.assertEqual(result.expanded_participant_ids, (2, 8))
         self.assertEqual(result.infeasible_work_ids, (2,))
-        self.assertEqual(result.unresolved_work_ids, (2, 5))
+        self.assertEqual(result.unresolved_work_ids, (2, 8))
         self.assertEqual(result.placements, ())
         self.assertEqual(result, plan(reversed(works), reversed(edges)))
 
@@ -334,3 +334,72 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(result.initial_participant_ids, ())
         self.assertEqual(result.expanded_participant_ids, ())
         self.assertEqual(result.unresolved_work_ids, ())
+
+    def test_d10_same_start_uses_work_id(self):
+        result = plan((work(9, 1, 1, 2), work(2, 2, 1, 2)))
+        self.assertEqual(placements(result), {2: (day(1), day(2)), 9: (day(3), day(4))})
+
+    def test_d10_requested_start_precedes_id(self):
+        result = plan((work(2, 2, 2, 3), work(9, 1, 1, 3)))
+        self.assertEqual(placements(result), {9: (day(1), day(3)), 2: (day(4), day(5))})
+
+    def test_d10_eligible_start_precedes_sequencing_rank(self):
+        result = plan((work(10, 10, 1, 1, status="COMPLETED"),
+                       work(9, 12, 3, 4), work(2, 1, 4, 5)), ((10, 11), (11, 12)))
+        self.assertEqual(placements(result), {9: (day(3), day(4)), 2: (day(5), day(6))})
+        ranks = {p.work_id: p.topological_rank for p in result.placements}
+        self.assertGreater(ranks[9], ranks[2])
+
+    def test_past_requested_start_is_bounded_by_today(self):
+        result = generate_plan((work(1, 1, 1, 2),
+                                work(2, 2, 1, 3, status="APPROVED")),
+                               (), SECTION, CONFIG, today=day(5), horizon_days=0)
+        self.assertEqual(placements(result), {1: (day(5), day(6))})
+
+    def test_horizon_includes_last_start_and_excludes_next_day(self):
+        works = (work(1, 1, 1, 2), work(2, 2, 1, 3, status="APPROVED"))
+        for horizon, status in ((2, "INFEASIBLE"), (3, "PROPOSED"), (4, "PROPOSED")):
+            with self.subTest(horizon=horizon):
+                result = plan(works, horizon_days=horizon)
+                self.assertEqual(result.status, status)
+                if status == "PROPOSED":
+                    self.assertEqual(placements(result), {1: (day(4), day(5))})
+                else:
+                    self.assertEqual(result.infeasible_work_ids, (1,))
+
+    def test_completed_successor_requires_strict_end_before_start(self):
+        # A completed successor supplies historical sequencing bounds, even
+        # though it does not occupy the section.
+        for successor_start, status in ((3, "INFEASIBLE"), (4, "PROPOSED")):
+            with self.subTest(successor_start=successor_start):
+                result = plan((work(1, 1, 1, 2),
+                               work(2, 9, 1, 1, status="APPROVED"),
+                               work(3, 2, successor_start, 5, status="COMPLETED")),
+                              ((1, 2),))
+                self.assertEqual(result.status, status)
+                if status == "PROPOSED":
+                    self.assertEqual(placements(result), {1: (day(2), day(3))})
+                else:
+                    self.assertEqual(result.infeasible_work_ids, (1,))
+
+    def test_inclusive_clashes_and_strict_sequence_boundary(self):
+        first = work(1, 1, 1, 3)
+        for start, expected in ((3, ("DATE_CLASH_PENDING", "SEQUENCE_ORDER_VIOLATION")),
+                                (4, ())):
+            with self.subTest(start=start):
+                needs = evaluate_coordination_needs(
+                    (first, work(2, 2, start, 5)), ((1, 2),),
+                    SECTION, CONFIG, today=TODAY)
+                self.assertEqual(needs, expected)
+
+    def test_multiple_initial_and_expanded_ids_are_sorted_and_disjoint(self):
+        works = (work(9, 1, 1, 3), work(7, 8, 2, 3),
+                 work(4, 2, 8, 9), work(2, 3, 12, 13))
+        result = plan(works, ((1, 2), (2, 3)))
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(result.initial_participant_ids, (7, 9))
+        self.assertEqual(result.expanded_participant_ids, (2, 4))
+        self.assertTrue(set(result.initial_participant_ids).isdisjoint(result.expanded_participant_ids))
+        self.assertEqual(result.unresolved_work_ids, ())
+        self.assertEqual(result.infeasible_work_ids, ())
+        self.assertEqual(result, plan(reversed(works), ((2, 3), (1, 2))))
