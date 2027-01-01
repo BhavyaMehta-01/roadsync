@@ -35,6 +35,17 @@ class PlanPlacement:
 
 @dataclass(frozen=True)
 class PlanResult:
+    """A proposal or a failure under the deterministic placement policy.
+
+    Participant IDs are sorted and disjoint. A rule cycle is detected before
+    participation is analysed, so all ID lists are empty for RULE_CYCLE.
+    On NO_FEASIBLE_WINDOW, infeasible_work_ids identifies the first work
+    that could not be placed under the chosen greedy schedule.
+    unresolved_work_ids includes that work and all not-yet-attempted works;
+    those other works have not been shown infeasible. No partial placements
+    are returned on failure.
+    """
+
     section_id: int
     status: Literal["PROPOSED", "INFEASIBLE"]
     needs: tuple[NeedCode, ...]
@@ -42,6 +53,9 @@ class PlanResult:
     infeasibility_code: FailureCode | None = None
     infeasibility_reason: str | None = None
     infeasible_work_ids: tuple[int, ...] = ()
+    initial_participant_ids: tuple[int, ...] = ()
+    expanded_participant_ids: tuple[int, ...] = ()
+    unresolved_work_ids: tuple[int, ...] = ()
 
 
 class ProtectionIntegrationRequired(RuntimeError):
@@ -187,6 +201,8 @@ def generate_plan(
         if w.status == "PENDING" and w.work_id is not None
         and ancestors.get(w.work_type.work_type_id, set()) & initial_types
     }
+    initial_ids = tuple(sorted(initial))
+    expanded_ids = tuple(sorted(participants - initial))
     remaining = set(participants)
     placed_ranges: dict[int, DateRange] = {}
     placements: list[PlanPlacement] = []
@@ -244,6 +260,9 @@ def generate_plan(
                 infeasibility_code="NO_FEASIBLE_WINDOW",
                 infeasibility_reason=f"Work {wid} cannot fit under the deterministic placement policy and horizon",
                 infeasible_work_ids=(wid,),
+                initial_participant_ids=initial_ids,
+                expanded_participant_ids=expanded_ids,
+                unresolved_work_ids=tuple(sorted(remaining)),
             )
         occupied.append(found)
         placed_ranges[wid] = found
@@ -255,4 +274,6 @@ def generate_plan(
                                             "Earliest eligible sequential placement"))
         remaining.remove(wid)
     placements.sort(key=lambda p: (p.proposed_start, p.proposed_end, p.work_id))
-    return PlanResult(section.section_id, "PROPOSED", needs, tuple(placements))
+    return PlanResult(section.section_id, "PROPOSED", needs, tuple(placements),
+                      initial_participant_ids=initial_ids,
+                      expanded_participant_ids=expanded_ids)

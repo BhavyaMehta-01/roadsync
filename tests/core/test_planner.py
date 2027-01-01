@@ -290,3 +290,47 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(result.status, "INFEASIBLE")
         self.assertEqual(result.infeasible_work_ids, (2,))
         self.assertIn("deterministic placement policy", result.infeasibility_reason)
+
+    def test_result_distinguishes_initial_and_expanded_participants(self):
+        works = (work(1, 1, 1, 3), work(2, 2, 5, 6),
+                 work(4, 3, 12, 13), work(5, 8, 20, 21),
+                 work(3, 9, 1, 4, status="APPROVED"))
+        edges = ((1, 2), (2, 3))
+        result = plan(works, edges)
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(result.initial_participant_ids, (1,))
+        self.assertEqual(result.expanded_participant_ids, (2, 4))
+        self.assertEqual(result.unresolved_work_ids, ())
+        self.assertEqual(result.infeasible_work_ids, ())
+        # Work 4 is a participant even though its requested dates remain valid.
+        self.assertNotIn(4, placements(result))
+        self.assertNotIn(5, placements(result))
+        self.assertEqual(result, plan(reversed(works), reversed(edges)))
+
+    def test_failure_distinguishes_failed_work_from_unattempted_descendants(self):
+        works = (work(1, 1, 1, 2), work(2, 2, 4, 5), work(5, 5, 9, 10),
+                 work(3, 9, 1, 3, status="APPROVED"),
+                 work(4, 3, 6, 7, status="APPROVED"))
+        edges = ((1, 2), (2, 3), (1, 5))
+        result = plan(works, edges)
+        self.assertEqual(result.status, "INFEASIBLE")
+        self.assertEqual(result.initial_participant_ids, (1,))
+        self.assertEqual(result.expanded_participant_ids, (2, 5))
+        self.assertEqual(result.infeasible_work_ids, (2,))
+        self.assertEqual(result.unresolved_work_ids, (2, 5))
+        self.assertEqual(result.placements, ())
+        self.assertEqual(result, plan(reversed(works), reversed(edges)))
+
+    def test_cycle_has_no_computed_participant_or_failure_ids(self):
+        result = plan((work(1, 1, 1, 2), work(2, 2, 2, 3)), ((1, 2), (2, 1)))
+        self.assertEqual(result.infeasibility_code, "RULE_CYCLE")
+        self.assertEqual(result.initial_participant_ids, ())
+        self.assertEqual(result.expanded_participant_ids, ())
+        self.assertEqual(result.infeasible_work_ids, ())
+        self.assertEqual(result.unresolved_work_ids, ())
+
+    def test_no_coordination_has_empty_participant_ids(self):
+        result = plan((work(1, 1, 1, 2),))
+        self.assertEqual(result.initial_participant_ids, ())
+        self.assertEqual(result.expanded_participant_ids, ())
+        self.assertEqual(result.unresolved_work_ids, ())
