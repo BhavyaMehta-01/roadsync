@@ -1,4 +1,5 @@
 """Unit tests for shared frozen contracts in `core/contracts.py`."""
+from dataclasses import FrozenInstanceError, replace
 from datetime import date, datetime, timezone
 import re
 import unittest
@@ -7,6 +8,8 @@ from core.contracts import (
     ConflictItem,
     DateRange,
     PolicyConfig,
+    ProtectionFinding,
+    ProtectionResult,
     SectionHistory,
     ValidationResult,
     WorkSnapshot,
@@ -619,3 +622,327 @@ class ContractsTests(unittest.TestCase):
             with self.subTest(start=start, end=end):
                 with self.assertRaisesRegex(ValueError, "must be a calendar date"):
                     DateRange(start, end)  # type: ignore[arg-type]
+
+    def test_protection_finding_valid_and_derived_properties(self) -> None:
+        anchor = date(2026, 3, 1)
+        protected = DateRange(anchor, date(2028, 3, 1))
+        overlap = DateRange(date(2026, 6, 1), date(2026, 6, 5))
+
+        history_finding = ProtectionFinding(
+            direction="EXCAVATION_ON_RESURFACED",
+            severity="HARD",
+            other_work_id=None,
+            other_status=None,
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+            message="Within 2-year resurfacing protection window",
+        )
+        self.assertTrue(history_finding.is_blocking)
+
+        soft_finding = ProtectionFinding(
+            direction="EXCAVATION_ON_RESURFACED",
+            severity="SOFT_WARNING",
+            other_work_id=12,
+            other_status="PENDING",
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+        self.assertFalse(soft_finding.is_blocking)
+
+        reverse_hard = ProtectionFinding(
+            direction="RESURFACING_ON_EXCAVATION",
+            severity="HARD",
+            other_work_id=7,
+            other_status="APPROVED",
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+        self.assertTrue(reverse_hard.is_blocking)
+
+        reverse_soft = ProtectionFinding(
+            direction="RESURFACING_ON_EXCAVATION",
+            severity="SOFT_WARNING",
+            other_work_id=8,
+            other_status="PENDING",
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+        self.assertFalse(reverse_soft.is_blocking)
+
+    def test_protection_finding_rejects_invalid_invariants(self) -> None:
+        anchor = date(2026, 3, 1)
+        protected = DateRange(anchor, date(2028, 3, 1))
+        overlap = DateRange(date(2026, 6, 1), date(2026, 6, 5))
+
+        # Invalid history combinations
+        with self.assertRaisesRegex(ValueError, "History finding"):
+            ProtectionFinding(
+                direction="EXCAVATION_ON_RESURFACED",
+                severity="SOFT_WARNING",
+                other_work_id=None,
+                other_status=None,
+                anchor_date=anchor,
+                protected_range=protected,
+                overlap_range=overlap,
+            )
+        with self.assertRaisesRegex(ValueError, "History finding"):
+            ProtectionFinding(
+                direction="RESURFACING_ON_EXCAVATION",
+                severity="HARD",
+                other_work_id=None,
+                other_status=None,
+                anchor_date=anchor,
+                protected_range=protected,
+                overlap_range=overlap,
+            )
+
+        # Mismatched other_work_id / other_status
+        with self.assertRaisesRegex(ValueError, "both be None or both be present"):
+            ProtectionFinding(
+                direction="EXCAVATION_ON_RESURFACED",
+                severity="HARD",
+                other_work_id=1,
+                other_status=None,
+                anchor_date=anchor,
+                protected_range=protected,
+                overlap_range=overlap,
+            )
+        with self.assertRaisesRegex(ValueError, "both be None or both be present"):
+            ProtectionFinding(
+                direction="EXCAVATION_ON_RESURFACED",
+                severity="HARD",
+                other_work_id=None,
+                other_status="APPROVED",
+                anchor_date=anchor,
+                protected_range=protected,
+                overlap_range=overlap,
+            )
+
+        # Invalid anchor_date != protected_range.start_date
+        with self.assertRaisesRegex(ValueError, "must equal anchor_date"):
+            ProtectionFinding(
+                direction="EXCAVATION_ON_RESURFACED",
+                severity="HARD",
+                other_work_id=1,
+                other_status="APPROVED",
+                anchor_date=date(2026, 3, 2),
+                protected_range=protected,
+                overlap_range=overlap,
+            )
+
+        # overlap_range outside protected_range
+        with self.assertRaisesRegex(ValueError, "contained within protected_range"):
+            ProtectionFinding(
+                direction="EXCAVATION_ON_RESURFACED",
+                severity="HARD",
+                other_work_id=1,
+                other_status="APPROVED",
+                anchor_date=anchor,
+                protected_range=protected,
+                overlap_range=DateRange(date(2028, 3, 1), date(2028, 3, 2)),
+            )
+
+    def test_protection_result_combinations_and_invariants(self) -> None:
+        anchor = date(2026, 3, 1)
+        protected = DateRange(anchor, date(2028, 3, 1))
+        overlap = DateRange(date(2026, 6, 1), date(2026, 6, 5))
+
+        hist = ProtectionFinding(
+            direction="EXCAVATION_ON_RESURFACED",
+            severity="HARD",
+            other_work_id=None,
+            other_status=None,
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+        soft = ProtectionFinding(
+            direction="EXCAVATION_ON_RESURFACED",
+            severity="SOFT_WARNING",
+            other_work_id=5,
+            other_status="PENDING",
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+        rev_hard = ProtectionFinding(
+            direction="RESURFACING_ON_EXCAVATION",
+            severity="HARD",
+            other_work_id=2,
+            other_status="APPROVED",
+            anchor_date=anchor,
+            protected_range=protected,
+            overlap_range=overlap,
+        )
+
+        # Empty result (including protection_years=0)
+        empty = ProtectionResult(protection_years=0)
+        self.assertFalse(empty.is_blocked)
+        self.assertFalse(empty.has_warnings)
+
+        # Warning-only
+        warn_only = ProtectionResult(protection_years=2, findings=(soft,))
+        self.assertFalse(warn_only.is_blocked)
+        self.assertTrue(warn_only.has_warnings)
+
+        # Hard-only
+        hard_only = ProtectionResult(protection_years=2, findings=(hist,))
+        self.assertTrue(hard_only.is_blocked)
+        self.assertFalse(hard_only.has_warnings)
+
+        # Mixed sorted (direction, history first, then other_work_id)
+        mixed = ProtectionResult(protection_years=2, findings=(hist, soft, rev_hard))
+        self.assertTrue(mixed.is_blocked)
+        self.assertTrue(mixed.has_warnings)
+
+        # Invalid protection_years including bool
+        for bad_years in (-1, True, "2", None):
+            with self.assertRaisesRegex(ValueError, "protection_years must be a non-negative integer"):
+                ProtectionResult(protection_years=bad_years)  # type: ignore[arg-type]
+
+        # Zero years with non-empty findings rejected
+        with self.assertRaisesRegex(ValueError, "empty when protection_years == 0"):
+            ProtectionResult(protection_years=0, findings=(hist,))
+
+        # Duplicate (direction, other_work_id) rejected
+        with self.assertRaisesRegex(ValueError, "unique per"):
+            ProtectionResult(protection_years=2, findings=(hist, hist))
+
+        # Unsorted findings rejected
+        with self.assertRaisesRegex(ValueError, "sorted deterministically"):
+            ProtectionResult(protection_years=2, findings=(soft, hist))
+        with self.assertRaisesRegex(ValueError, "sorted deterministically"):
+            ProtectionResult(protection_years=2, findings=(rev_hard, hist))
+
+    def test_protection_finding_and_result_hardened_validation(self) -> None:
+        anchor = date(2026, 3, 1)
+        protected = DateRange(anchor, date(2028, 3, 1))
+        overlap = DateRange(date(2026, 6, 1), date(2026, 6, 5))
+
+        base_kwargs = {
+            "direction": "EXCAVATION_ON_RESURFACED",
+            "severity": "HARD",
+            "other_work_id": 10,
+            "other_status": "APPROVED",
+            "anchor_date": anchor,
+            "protected_range": protected,
+            "overlap_range": overlap,
+        }
+
+        # No severity-to-status coupling at dataclass level
+        for status, sev in (("PENDING", "HARD"), ("APPROVED", "SOFT_WARNING"), ("ONGOING", "SOFT_WARNING")):
+            with self.subTest(status=status, severity=sev):
+                finding = ProtectionFinding(**{**base_kwargs, "other_status": status, "severity": sev})
+                self.assertEqual(finding.other_status, status)
+                self.assertEqual(finding.severity, sev)
+
+        # Invalid direction / severity / other_status / other_work_id / dates / ranges / message
+        invalid_cases = [
+            ("direction", None),
+            ("direction", ""),
+            ("direction", "OTHER"),
+            ("direction", []),
+            ("direction", {}),
+            ("severity", None),
+            ("severity", ""),
+            ("severity", "EXEMPT"),
+            ("severity", []),
+            ("severity", {}),
+            ("other_status", "COMPLETED"),
+            ("other_status", "REJECTED"),
+            ("other_status", "CANCELLED"),
+            ("other_status", "OTHER"),
+            ("other_status", []),
+            ("other_work_id", True),
+            ("other_work_id", False),
+            ("other_work_id", 0),
+            ("other_work_id", -1),
+            ("other_work_id", "1"),
+            ("other_work_id", 1.5),
+            ("other_work_id", []),
+            ("anchor_date", None),
+            ("anchor_date", "2026-03-01"),
+            ("anchor_date", datetime(2026, 3, 1, 0, 0)),
+            ("anchor_date", 2026),
+            ("protected_range", None),
+            ("protected_range", (anchor, date(2028, 3, 1))),
+            ("protected_range", "range"),
+            ("overlap_range", None),
+            ("overlap_range", (date(2026, 6, 1), date(2026, 6, 5))),
+            ("overlap_range", 123),
+            ("message", None),
+            ("message", 123),
+            ("message", []),
+        ]
+        for field, bad_val in invalid_cases:
+            with self.subTest(field=field, bad_val=bad_val):
+                with self.assertRaises(ValueError):
+                    ProtectionFinding(**{**base_kwargs, field: bad_val})
+
+        # Containment boundary equality & single-day endpoints allowed
+        for valid_overlap in (
+            protected,
+            DateRange(anchor, anchor),
+            DateRange(date(2028, 3, 1), date(2028, 3, 1)),
+        ):
+            with self.subTest(valid_overlap=valid_overlap):
+                f = ProtectionFinding(**{**base_kwargs, "overlap_range": valid_overlap})
+                self.assertEqual(f.overlap_range, valid_overlap)
+
+        # Overlap starting before or ending after protected_range rejected
+        for bad_overlap in (
+            DateRange(date(2026, 2, 28), date(2026, 3, 5)),
+            DateRange(date(2028, 2, 28), date(2028, 3, 2)),
+        ):
+            with self.subTest(bad_overlap=bad_overlap):
+                with self.assertRaisesRegex(ValueError, "contained within protected_range"):
+                    ProtectionFinding(**{**base_kwargs, "overlap_range": bad_overlap})
+
+        # Same work ID in both directions allowed; duplicate (direction, other_work_id) even with different severity rejected
+        f_fwd = ProtectionFinding(**base_kwargs)
+        f_rev = ProtectionFinding(**{**base_kwargs, "direction": "RESURFACING_ON_EXCAVATION"})
+        res_both = ProtectionResult(protection_years=2, findings=(f_fwd, f_rev))
+        self.assertTrue(res_both.is_blocked)
+
+        f_fwd_soft = ProtectionFinding(**{**base_kwargs, "severity": "SOFT_WARNING"})
+        with self.assertRaisesRegex(ValueError, "unique per"):
+            ProtectionResult(protection_years=2, findings=(f_fwd, f_fwd_soft))
+
+        # ProtectionResult invalid types & ordering
+        for bad_years in (True, False, -1, 2.0, "2", None):
+            with self.subTest(protection_years=bad_years):
+                with self.assertRaises(ValueError):
+                    ProtectionResult(protection_years=bad_years)  # type: ignore[arg-type]
+
+        for bad_findings in ([f_fwd], None, ("not-a-finding",), (123,)):
+            with self.subTest(findings=bad_findings):
+                with self.assertRaises(ValueError):
+                    ProtectionResult(protection_years=2, findings=bad_findings)  # type: ignore[arg-type]
+
+        f_fwd_12 = ProtectionFinding(**{**base_kwargs, "other_work_id": 12})
+        with self.assertRaisesRegex(ValueError, "sorted deterministically"):
+            ProtectionResult(protection_years=2, findings=(f_fwd_12, f_fwd))
+
+        # Dataclass behaviour: frozen, keyword-only, replace() re-validates
+        with self.assertRaises(FrozenInstanceError):
+            f_fwd.severity = "SOFT_WARNING"  # type: ignore[misc]
+        with self.assertRaises(FrozenInstanceError):
+            res_both.protection_years = 1  # type: ignore[misc]
+        with self.assertRaises(TypeError):
+            ProtectionFinding(  # type: ignore[misc]
+                "EXCAVATION_ON_RESURFACED",
+                "HARD",
+                10,
+                "APPROVED",
+                anchor,
+                protected,
+                overlap,
+            )
+        with self.assertRaises(ValueError):
+            replace(f_fwd, other_status="COMPLETED")
+        with self.assertRaises(ValueError):
+            replace(res_both, protection_years=0)
