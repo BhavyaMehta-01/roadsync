@@ -1,8 +1,10 @@
 """Tests for audit actor contract, transaction lifecycle, factories, and mixin."""
+import json
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from django.db import IntegrityError, connection, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase
 
 import audit
@@ -14,6 +16,7 @@ from accounts.tests.factories import (
     make_department_user,
 )
 from audit.context import (
+    _MAX_SYSTEM_NAME_LENGTH,
     _NOT_CAPTURED,
     _PG_BIGINT_MAX,
     ACTOR_BOOTSTRAP_ADMIN,
@@ -74,6 +77,15 @@ class AuditActorContractTest(TestCase):
                 audit.Actor.user(bad_uid)
         with self.assertRaises(ValueError):
             audit.Actor.system("  ")
+        with self.assertRaises(ValueError):
+            audit.Actor.system("")
+        self.assertEqual(
+            len(audit.Actor.system("a" * _MAX_SYSTEM_NAME_LENGTH)), 255
+        )
+        with self.assertRaises(ValueError):
+            audit.Actor.system("a" * (_MAX_SYSTEM_NAME_LENGTH + 1))
+        with self.assertRaises(ValueError):
+            validate_actor("system:" + ("a" * (_MAX_SYSTEM_NAME_LENGTH + 1)))
 
     def test_nested_audited_with_caught_exception_restores_outer_actor_and_usability(self) -> None:
         with audit.audited(audit.Actor.user(7)):
@@ -284,3 +296,166 @@ class AuditMixinMissingSuperGuardTest(AuditTestCaseMixin, TestCase):
 
     def test_missing_super_setup_leaves_actor_unbound(self) -> None:
         self.assertIsNone(self.current_audit_actor())
+
+
+class AuditTriggerPostgresIntegrationTest(TransactionTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        AuditTestCaseMixin.truncate_audit_logs()
+        self.addCleanup(AuditTestCaseMixin.truncate_audit_logs)
+
+    def _assert_actor_rejected(self, exc: DatabaseError) -> None:
+        cause = getattr(exc, "__cause__", None)
+        sqlstate = getattr(cause, "sqlstate", None)
+        self.assertEqual(sqlstate, "P0001", f"Expected P0001 actor rejection, got {exc!r}")
+
+    def _fetch_audit_rows(self, table_name: str | None = None):
+        with connection.cursor() as cur:
+            if table_name is None:
+                cur.execute(
+                    "SELECT table_name, operation, record_id, actor, actor_user_id, old_data, new_data "
+                    "FROM public.audit_log ORDER BY id"
+                )
+            else:
+                cur.execute(
+                    "SELECT table_name, operation, record_id, actor, actor_user_id, old_data, new_data "
+                    "FROM public.audit_log WHERE table_name = %s ORDER BY id",
+                    [table_name],
+                )
+            return cur.fetchall()
+
+    def test_writes_without_or_with_invalid_actor_fail_closed(self) -> None:
+        with self.assertRaises(DatabaseError) as ctx:
+            Department.objects.create(name="No Actor Dept", code="NAD")
+        self._assert_actor_rejected(ctx.exception)
+
+        dept = make_department(name="Valid Dept", code="VD")
+        with self.assertRaises(DatabaseError) as ctx:
+            Department.objects.filter(pk=dept.pk).update(name="Updated Without Actor")
+        self._assert_actor_rejected(ctx.exception)
+        with self.assertRaises(DatabaseError) as ctx:
+            Department.objects.filter(pk=dept.pk).delete()
+        self._assert_actor_rejected(ctx.exception)
+
+        oversized_system = "system:" + ("x" * (_MAX_SYSTEM_NAME_LENGTH + 1))
+        for bad_actor in (
+            "",
+            "invalid",
+            "system:",
+            "user:0",
+            f"user:{_PG_BIGINT_MAX + 1}",
+            oversized_system,
+        ):
+            with self.assertRaises(DatabaseError) as ctx:
+                with transaction.atomic():
+                    with connection.cursor() as cur:
+                        cur.execute("SELECT set_config('app.actor', %s, true)", [bad_actor])
+                    Department.objects.create(name=f"Bad {len(bad_actor)}", code=f"B{abs(hash(bad_actor)) % 9999}")
+            self._assert_actor_rejected(ctx.exception)
+
+    def test_user_system_anonymous_and_nested_restoration_recorded(self) -> None:
+        with audit.audited(audit.Actor.user(_PG_BIGINT_MAX)):
+            dept = Department.objects.create(name="Water", code="WAT")
+            with audit.audited(audit.Actor.system("nested_job")):
+                Department.objects.filter(pk=dept.pk).update(name="Water Supply")
+            with audit.audited(audit.Actor.anonymous()):
+                Department.objects.filter(pk=dept.pk).update(is_active=False)
+            Department.objects.filter(pk=dept.pk).update(is_active=True)
+
+        rows = self._fetch_audit_rows("accounts_department")
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([(r[1], r[3], r[4]) for r in rows], [
+            ("INSERT", f"user:{_PG_BIGINT_MAX}", _PG_BIGINT_MAX),
+            ("UPDATE", "system:nested_job", None),
+            ("UPDATE", "public:anonymous", None),
+            ("UPDATE", f"user:{_PG_BIGINT_MAX}", _PG_BIGINT_MAX),
+        ])
+        self.assertIsNone(rows[0][5])
+        self.assertEqual(json.loads(rows[0][6])["code"], "WAT")
+        self.assertEqual(json.loads(rows[1][5])["name"], "Water")
+        self.assertEqual(json.loads(rows[1][6])["name"], "Water Supply")
+
+    def test_delete_and_user_insert_delete_and_temp_table_shadowing(self) -> None:
+        User = get_user_model()
+        with audit.audited(audit.Actor.user(10)):
+            dept = Department.objects.create(name="Temp Test", code="TMP")
+            user = User.objects.create_user(
+                username="audit_del_user",
+                password="StrongPassword123!",
+                role=User.Role.DEPARTMENT,
+                department=dept,
+            )
+            dept_id = dept.pk
+            user_id = user.pk
+            user.delete()
+            dept.delete()
+
+        # Verify temp-table shadowing cannot hijack public.audit_log
+        with audit.audited(audit.Actor.system("shadow_check")):
+            with connection.cursor() as cur:
+                cur.execute("CREATE TEMP TABLE audit_log (id int) ON COMMIT DROP")
+            Department.objects.create(name="After Shadow", code="SHD")
+
+        user_rows = self._fetch_audit_rows("accounts_user")
+        self.assertEqual([(r[1], r[2], r[3], r[4]) for r in user_rows], [
+            ("INSERT", user_id, "user:10", 10),
+            ("DELETE", user_id, "user:10", 10),
+        ])
+        self.assertNotIn("password", json.loads(user_rows[0][6]))
+        self.assertNotIn("last_login", json.loads(user_rows[0][6]))
+        self.assertNotIn("password", json.loads(user_rows[1][5]))
+        self.assertNotIn("last_login", json.loads(user_rows[1][5]))
+        self.assertIsNone(user_rows[1][6])
+
+        dept_rows = self._fetch_audit_rows("accounts_department")
+        self.assertEqual([(r[1], r[2], r[3]) for r in dept_rows], [
+            ("INSERT", dept_id, "user:10"),
+            ("DELETE", dept_id, "user:10"),
+            ("INSERT", dept_rows[2][2], "system:shadow_check"),
+        ])
+        self.assertEqual(json.loads(dept_rows[1][5])["code"], "TMP")
+        self.assertIsNone(dept_rows[1][6])
+
+    def test_noop_update_excluded_fields_and_login_without_actor(self) -> None:
+        dept = make_department(name="Roads", code="RDS")
+        user = make_department_user(department=dept, username="login_user", password="StrongPassword123!")
+        AuditTestCaseMixin.truncate_audit_logs()
+
+        # No-op UPDATE without actor writes nothing
+        Department.objects.filter(pk=dept.pk).update(name="Roads")
+        self.assertEqual(self._fetch_audit_rows(), [])
+
+        # Real login without actor updates last_login and succeeds with 0 audit rows
+        self.assertIsNone(get_audit_actor())
+        logged_in = self.client.login(username="login_user", password="StrongPassword123!")
+        self.assertTrue(logged_in)
+        self.assertEqual(self._fetch_audit_rows(), [])
+
+        # Excluded-only UPDATE (password / last_login) without actor writes nothing
+        get_user_model().objects.filter(pk=user.pk).update(password="not-a-real-hash")
+        self.assertEqual(self._fetch_audit_rows(), [])
+
+        # Tracked column UPDATE on User records audit row WITHOUT password or last_login
+        with audit.audited(audit.Actor.system("user_update")):
+            get_user_model().objects.filter(pk=user.pk).update(first_name="Updated")
+        rows = self._fetch_audit_rows("accounts_user")
+        self.assertEqual(len(rows), 1)
+        old_data = json.loads(rows[0][5])
+        new_data = json.loads(rows[0][6])
+        self.assertNotIn("password", old_data)
+        self.assertNotIn("last_login", old_data)
+        self.assertNotIn("password", new_data)
+        self.assertNotIn("last_login", new_data)
+        self.assertEqual(new_data["first_name"], "Updated")
+
+    def test_rollback_and_transaction_local_actor_isolation(self) -> None:
+        with self.assertRaises(RuntimeError):
+            with audit.audited(audit.Actor.system("will_rollback")):
+                Department.objects.create(name="Rolled Back", code="RB")
+                raise RuntimeError("abort")
+
+        self.assertEqual(self._fetch_audit_rows(), [])
+        # Transaction-local GUC did not leak to the next transaction
+        with self.assertRaises(DatabaseError) as ctx:
+            Department.objects.create(name="After Rollback", code="AR")
+        self._assert_actor_rejected(ctx.exception)

@@ -192,3 +192,13 @@ API envelope: `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "m
 - Gate tests before Tier 1 sign-off: NULL-safe CHECK rejection tests; fail-closed actor test; no-op update writes no audit row; emergency history recoverable from audit; approval class A/B/C tests (B commits only Stale plus notification, C rolls back everything, swallowed DB error poisons transaction); config-versus-approval lock test; migrate from empty and unapply/reapply of `0002` migrations; `makemigrations --check` clean.
 - S6: faculty confirmation query (Django, psycopg, graph algorithms, Leaflet) is sent by the project lead. Baseline setup may proceed while waiting; feature implementation waits for the answer or the lead's explicit acceptance of the risk.
 - Workflow: `main` stable; long-lived member branches; focused PRs with implementation, tests, limitations and known issues; lead performs final review and merge; lead's own PRs get an additional peer or automated check; never merge to meet a deadline.
+
+---
+
+## 14. Additive Clarification / Errata — Decision D-06 (Approved 2027-01-01)
+
+> **Additive Errata Note:** Original Baseline v1.0 content above is preserved unchanged. This clarification records the project-lead-approved resolution of `D-06` (referencing **Requirements §3 and §8**).
+
+- **`roads_worktype` capability columns:** `roads.WorkType` (`roads_worktype`) carries two independent, non-nullable Boolean columns—`excavates` (`BooleanField(null=False)`) and `resurfaces` (`BooleanField(null=False)`)—with **no model default**. Every work-type record must explicitly classify both capabilities; all four combinations are valid, no database `CHECK` constraint is required, and neither flag may be inferred from the other, the name, or the code.
+- **ORM-to-core mapping & backfill:** `WorkTypeInfo` in `core/contracts.py` already carries both fields; ORM-to-core mapping belongs in the Django `roads` layer (e.g., `roads/core_mapping.py`). No backfill migration is needed because `roads.WorkType` has no prior model or migration.
+- **Capability immutability rule (approved future model/service requirement):** Once at least one work references a work type, its `excavates` and `resurfaces` flags cannot be changed (other work-type properties do not automatically become immutable). If capabilities must change, create a new work type with a new code. Enforcement must be implemented in the application/service layer (not merely by disabling fields in Django admin), and attempts to change these flags must be auditable.
