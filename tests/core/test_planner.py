@@ -293,31 +293,31 @@ class PlannerTests(unittest.TestCase):
 
     def test_result_distinguishes_initial_and_expanded_participants(self):
         works = (work(1, 1, 1, 3), work(2, 2, 5, 6),
-                 work(4, 3, 12, 13), work(5, 8, 20, 21),
+                 work(9, 3, 12, 13), work(5, 8, 20, 21),
                  work(3, 9, 1, 4, status="APPROVED"))
         edges = ((1, 2), (2, 3))
         result = plan(works, edges)
         self.assertEqual(result.status, "PROPOSED")
         self.assertEqual(result.initial_participant_ids, (1,))
-        self.assertEqual(result.expanded_participant_ids, (2, 4))
+        self.assertEqual(result.expanded_participant_ids, (2, 9))
         self.assertEqual(result.unresolved_work_ids, ())
         self.assertEqual(result.infeasible_work_ids, ())
-        # Work 4 is a participant even though its requested dates remain valid.
-        self.assertNotIn(4, placements(result))
+        # Work 9 is a participant even though its requested dates remain valid.
+        self.assertNotIn(9, placements(result))
         self.assertNotIn(5, placements(result))
         self.assertEqual(result, plan(reversed(works), reversed(edges)))
 
     def test_failure_distinguishes_failed_work_from_unattempted_descendants(self):
-        works = (work(1, 1, 1, 2), work(2, 2, 4, 5), work(5, 5, 9, 10),
+        works = (work(1, 1, 1, 2), work(2, 2, 4, 5), work(8, 5, 9, 10),
                  work(3, 9, 1, 3, status="APPROVED"),
                  work(4, 3, 6, 7, status="APPROVED"))
         edges = ((1, 2), (2, 3), (1, 5))
         result = plan(works, edges)
         self.assertEqual(result.status, "INFEASIBLE")
         self.assertEqual(result.initial_participant_ids, (1,))
-        self.assertEqual(result.expanded_participant_ids, (2, 5))
+        self.assertEqual(result.expanded_participant_ids, (2, 8))
         self.assertEqual(result.infeasible_work_ids, (2,))
-        self.assertEqual(result.unresolved_work_ids, (2, 5))
+        self.assertEqual(result.unresolved_work_ids, (2, 8))
         self.assertEqual(result.placements, ())
         self.assertEqual(result, plan(reversed(works), reversed(edges)))
 
@@ -393,12 +393,12 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(needs, expected)
 
     def test_multiple_initial_and_expanded_ids_are_sorted_and_disjoint(self):
-        works = (work(9, 1, 1, 3), work(7, 8, 2, 3),
-                 work(4, 2, 8, 9), work(2, 3, 12, 13))
+        works = (work(1, 1, 1, 3), work(7, 8, 2, 3),
+                 work(9, 2, 8, 9), work(2, 3, 12, 13))
         result = plan(works, ((1, 2), (2, 3)))
         self.assertEqual(result.status, "PROPOSED")
-        self.assertEqual(result.initial_participant_ids, (7, 9))
-        self.assertEqual(result.expanded_participant_ids, (2, 4))
+        self.assertEqual(result.initial_participant_ids, (1, 7))
+        self.assertEqual(result.expanded_participant_ids, (2, 9))
         self.assertTrue(set(result.initial_participant_ids).isdisjoint(result.expanded_participant_ids))
         self.assertEqual(result.unresolved_work_ids, ())
         self.assertEqual(result.infeasible_work_ids, ())
